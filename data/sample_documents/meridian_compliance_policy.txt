@@ -1,0 +1,17 @@
+MERIDIAN TECHNOLOGIES - CORPORATE COMPLIANCE POLICY
+Effective Date: January 1, 2023
+
+1. LIQUIDITY REQUIREMENTS
+To ensure operational stability, Meridian Technologies must maintain a Current Ratio of at least 1.25 at the end of each fiscal quarter.
+Furthermore, cash reserves (Cash and Cash Equivalents) must never fall below $250,000.
+
+2. LEVERAGE LIMITS
+The company's Debt-to-Equity ratio must not exceed 1.50 without explicit approval from the Board of Directors. 
+This ensures we do not become over-leveraged during expansion phases.
+
+3. PROFITABILITY TARGETS
+Management is expected to maintain a positive Net Profit Margin. A negative margin for two consecutive quarters will trigger a mandatory operational audit.
+
+4. REPORTING
+All financial statements must be prepared in accordance with GAAP.
+Mandatory fields for all internal financial reports include: Total Revenue, Net Income, Total Assets, and Total Equity.

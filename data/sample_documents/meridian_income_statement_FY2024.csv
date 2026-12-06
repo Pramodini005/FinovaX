@@ -1,0 +1,24 @@
+Category,Item,Amount_INR_Crores
+DEMONSTRATION DATA — NOT REAL COMPANY DATA,,
+Company: Meridian Technologies Pvt. Ltd.,,
+Period: FY 2023-24 (April 2023 to March 2024),,
+,,
+Revenue,,
+Total Revenue,Revenue from Operations,2850.00
+Other Income,Other Income,42.50
+Total Income,Total Income,2892.50
+,,
+Expenses,,
+Cost of Goods Sold,Cost of Materials Consumed,1425.00
+Employee Benefits,Employee Benefit Expenses,485.00
+Depreciation,Depreciation and Amortization,95.00
+Other Expenses,Other Operating Expenses,312.00
+Total Operating Expenses,Total Expenses,2317.00
+,,
+Profitability,,
+Gross Profit,Gross Profit,1425.00
+Operating Profit,Operating Profit (EBIT),575.50
+Interest Expense,Finance Costs,38.50
+Profit Before Tax,Profit Before Tax,537.00
+Tax Expense,Income Tax Expense,134.25
+Net Profit,Profit After Tax (Net Income),402.75

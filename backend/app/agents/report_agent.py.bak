@@ -1,0 +1,79 @@
+"""Report Generation Agent.
+
+Generates structured HTML and PDF reports from verified findings.
+"""
+
+import logging
+import uuid
+from typing import List, Dict, Any
+from datetime import datetime
+
+logger = logging.getLogger(__name__)
+
+
+class ReportGenerationAgent:
+    """Assembles the final report from verified and approved findings."""
+
+    def __init__(self):
+        pass
+
+    def generate_html_report(self, entity_name: str, period_label: str, findings: List[dict]) -> str:
+        """Generate a structured HTML report."""
+        logger.info("Generating HTML Report")
+        
+        html_parts = [
+            f"<h1>FINOVAX Financial Intelligence Report</h1>",
+            f"<h2>Entity: {entity_name} | Period: {period_label}</h2>",
+            f"<p>Generated at: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}</p>",
+            "<hr/>",
+            "<h3>Executive Summary</h3>",
+            f"<p>This report contains {len(findings)} verified findings across financial analysis, risk assessment, and compliance checks.</p>",
+            "<hr/>"
+        ]
+        
+        # Group findings
+        analysis = [f for f in findings if f.get("finding_type") == "analysis"]
+        risks = [f for f in findings if f.get("finding_type") == "risk"]
+        compliance = [f for f in findings if f.get("finding_type") == "compliance"]
+        
+        # Financial Metrics & Ratios
+        html_parts.append("<h3>Financial Metrics & Ratio Analysis</h3>")
+        for f in analysis:
+            html_parts.append(f"<h4>{f.get('claim_text', 'Analysis')}</h4>")
+            if f.get('interpretation'):
+                html_parts.append(f"<p>{f['interpretation']}</p>")
+            
+            # Formatted ratios
+            if f.get("details"):
+                html_parts.append("<ul>")
+                for k, v in f["details"].items():
+                    val = v.get('value_rounded') if isinstance(v, dict) else v
+                    html_parts.append(f"<li><strong>{k}</strong>: {val}</li>")
+                html_parts.append("</ul>")
+
+        # Risk Findings
+        html_parts.append("<hr/><h3>Risk Assessment</h3>")
+        if not risks:
+            html_parts.append("<p>No significant risks identified.</p>")
+        else:
+            for f in risks:
+                sev = f.get('severity', 'unknown').upper()
+                html_parts.append(f"<h4>[{sev}] {f.get('claim_text')}</h4>")
+                if "details" in f and "recommendation" in f["details"]:
+                    html_parts.append(f"<p><strong>Recommendation:</strong> {f['details']['recommendation']}</p>")
+                
+        # Compliance Findings
+        html_parts.append("<hr/><h3>Compliance Assessment</h3>")
+        if not compliance:
+            html_parts.append("<p>No compliance violations identified.</p>")
+        else:
+            for f in compliance:
+                sev = f.get('severity', 'unknown').upper()
+                status = f.get('details', {}).get('status', 'UNKNOWN')
+                html_parts.append(f"<h4>[{sev}] [{status}] {f.get('claim_text')}</h4>")
+
+        # Evidence & Groundedness footer
+        html_parts.append("<hr/><h3>Confidence & Groundedness</h3>")
+        html_parts.append("<p>All findings in this report have been subjected to groundedness verification against the provided source documents.</p>")
+        
+        return "\n".join(html_parts)

@@ -1,0 +1,72 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Node
+node_modules/
+npm-debug.log*
+
+# Build outputs
+frontend/dist/
+frontend/build/
+*.tsbuildinfo
+*.timestamp-*.mjs
+
+# Uploads
+backend/uploads/
+
+# Database
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Vector Store & Docker volumes
+pgdata/
+chromadata/
+chroma_data/
+backend/chroma_data/
+
+# Archives & large temp dumps
+*.zip
+frontend_tree.txt
+backend_tree.txt
+prompt_*.txt
+
+# Test / coverage
+.coverage
+htmlcov/
+.pytest_cache/
+
+# Generated reports
+backend/generated_reports/
+
+# Synopsis extraction artifacts
+synopsis_text.txt

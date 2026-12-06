@@ -1,0 +1,12 @@
+Category,Item,Amount
+Revenue,Total Revenue,1000000
+Expenses,Cost of Goods Sold,250000
+Expenses,Operating Expenses,550000
+Profitability,Gross Profit,750000
+Profitability,Net Income,200000
+Assets,Total Current Assets,600000
+Assets,Total Assets,1300000
+Liabilities,Total Current Liabilities,200000
+Liabilities,Total Liabilities,400000
+Liabilities,Total Debt,100000
+Equity,Total Equity,900000

@@ -1,0 +1,24 @@
+Category,Item,Amount_INR_Crores
+DEMONSTRATION DATA — NOT REAL COMPANY DATA,,
+Company: Meridian Technologies Pvt. Ltd.,,
+Period: FY 2022-23 (April 2022 to March 2023),,
+,,
+Revenue,,
+Total Revenue,Revenue from Operations,2480.00
+Other Income,Other Income,35.00
+Total Income,Total Income,2515.00
+,,
+Expenses,,
+Cost of Goods Sold,Cost of Materials Consumed,1290.00
+Employee Benefits,Employee Benefit Expenses,425.00
+Depreciation,Depreciation and Amortization,82.00
+Other Expenses,Other Operating Expenses,278.00
+Total Operating Expenses,Total Expenses,2075.00
+,,
+Profitability,,
+Gross Profit,Gross Profit,1190.00
+Operating Profit,Operating Profit (EBIT),440.00
+Interest Expense,Finance Costs,42.00
+Profit Before Tax,Profit Before Tax,398.00
+Tax Expense,Income Tax Expense,99.50
+Net Profit,Profit After Tax (Net Income),298.50

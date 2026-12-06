@@ -1,0 +1,158 @@
+﻿NEXACORE TECHNOLOGIES LIMITED
+ANNUAL REPORT AND FINANCIAL STATEMENTS
+FOR THE FISCAL YEAR ENDED MARCH 31, 2025
+
+---
+
+CORPORATE OVERVIEW
+
+NexaCore Technologies Limited is a publicly listed enterprise software and managed services company headquartered in Bengaluru, India, with operations spanning Southeast Asia, the Middle East, and Europe. Founded in 2009, the company provides cloud infrastructure management, AI-driven analytics platforms, and digital transformation consulting to mid-market and enterprise clients across eleven countries. As of the close of fiscal year 2025, NexaCore employed approximately 4,200 full-time professionals and maintained partnerships with over 340 active enterprise accounts.
+
+The fiscal year under review, April 1, 2024 through March 31, 2025, is referred to throughout this document as FY2025. All financial figures are stated in United States Dollars (USD) unless explicitly indicated otherwise.
+
+---
+
+LETTER FROM THE MANAGING DIRECTOR
+
+Dear Shareholders,
+
+FY2025 marked NexaCore's most significant year of organic growth since our founding. We expanded our cloud-native offerings, signed several marquee contracts across the financial services and healthcare sectors, and successfully completed the integration of IntelliStream Analytics, which we acquired in the prior fiscal year. Our top-line performance exceeded analyst estimates, and we enter FY2026 with a strong pipeline and an even stronger balance sheet.
+
+Total revenue for FY2025 reached USD 128,400,000. This represents a growth of approximately 17.2 percent compared to the prior fiscal year, when total revenue stood at USD 109,500,000.
+
+I am also pleased to report that our disciplined cost management and operational efficiency improvements enabled us to deliver meaningful margin expansion. Our gross profit for the period amounted to USD 74,712,000, resulting from our cost of goods sold — which includes direct labour, data centre costs, third-party software licensing fees, and cloud hosting costs borne by us on behalf of clients — of USD 53,688,000.
+
+After accounting for all selling, general, and administrative expenses of USD 31,200,000 as well as research and development expenditure of USD 12,950,000 — with total operating expenses together amounting to USD 44,150,000 — our operating profit for the year was USD 30,562,000.
+
+Finance charges, including interest on our term loans and revolving credit facilities, amounted to USD 3,840,000 during the year. After deducting this interest expense and providing for income tax of USD 7,104,000, our net income for FY2025 was USD 19,618,000. This is a significant improvement over the net profit of USD 14,200,000 recorded in FY2024.
+
+We remain committed to creating long-term value, and I look forward to reporting continued progress throughout FY2026.
+
+Sincerely,
+Priya Venkataraman
+Managing Director, NexaCore Technologies Limited
+
+---
+
+MANAGEMENT DISCUSSION AND ANALYSIS
+
+OPERATING ENVIRONMENT
+
+The enterprise technology sector continued to demonstrate resilience through FY2025 despite macroeconomic headwinds. Demand for cloud-native architectures and AI-embedded analytics platforms accelerated across virtually every vertical we serve. NexaCore was well-positioned to capitalise on these trends, and our performance reflects the strategic investments made in talent, product development, and geographic expansion over the preceding three years.
+
+REVENUE PERFORMANCE
+
+Consolidated total revenue for FY2025 amounted to USD 128,400,000, compared with USD 109,500,000 in the prior year, representing year-over-year growth of 17.2 percent. Revenue from managed cloud services accounted for the largest share at approximately 52 percent of total revenue. AI analytics platform licensing contributed 28 percent, while professional services and consulting engagements made up the remaining 20 percent.
+
+Geographically, our India operations remained the largest contributor, accounting for 41 percent of revenue. Southeast Asia grew strongly, now representing 29 percent of our consolidated revenue. Middle East and Africa contributed 18 percent, with Europe at 12 percent.
+
+COST STRUCTURE AND GROSS PROFIT
+
+The cost of goods sold for FY2025 was USD 53,688,000, reflecting costs directly attributable to service delivery, including infrastructure, licensing, and direct personnel costs. This produced a gross profit of USD 74,712,000 for the fiscal year. Our gross profit margin therefore stood at approximately 58.2 percent, a slight improvement from the prior year gross profit margin of 57.1 percent, which was computed on FY2024 gross profit of USD 62,505,000 over FY2024 revenue of USD 109,500,000.
+
+OPERATING EXPENSES
+
+Operating expenses for the fiscal year under review include all selling, general, and administrative expenses as well as research and development expenditure. SG&A expenses totalled USD 31,200,000, driven primarily by headcount-related costs and marketing spend to support our geographic expansion. R&D spending was USD 12,950,000, reflecting our commitment to product innovation. In aggregate, operating expenses totalled USD 44,150,000. After deducting operating expenses from gross profit, our operating income — also referred to as earnings before interest and tax, or EBIT — for FY2025 was USD 30,562,000.
+
+DEPRECIATION AND AMORTISATION
+
+Depreciation of property and equipment and amortisation of intangible assets, including the customer relationship intangibles and software acquired through the IntelliStream transaction, amounted to USD 8,420,000 for the fiscal year. This figure is included within the operating expense line items discussed above.
+
+INTEREST AND FINANCING CHARGES
+
+Interest expense for the period, comprising interest on our secured term loan facility and outstanding revolving credit balances, totalled USD 3,840,000. This is slightly lower than the USD 4,100,000 of interest expense recognised in FY2024, reflecting partial debt repayment made during the first half of FY2025.
+
+TAXATION
+
+Income tax expense for FY2025 amounted to USD 7,104,000, reflecting an effective tax rate of approximately 26.6 percent on pre-tax profits of USD 26,722,000.
+
+NET INCOME
+
+Net income after tax for FY2025 was USD 19,618,000. This compares to net income of USD 14,200,000 in FY2024, representing year-over-year growth of 38.2 percent and demonstrating strong operating leverage in our business model.
+
+---
+
+FINANCIAL POSITION AND BALANCE SHEET OVERVIEW
+
+As of March 31, 2025, NexaCore maintained a strong and liquid balance sheet.
+
+CURRENT ASSETS
+
+Cash and cash equivalents at the year-end balance sheet date stood at USD 21,350,000, reflecting robust cash generation from operations during the year. Trade receivables, representing amounts billed to clients but not yet collected, amounted to USD 18,900,000 net of allowances. Our inventory balance — representing hardware components and software media held pending deployment for specific managed service contracts — was USD 4,200,000 as of year-end. Prepaid expenses and other current assets totalled USD 6,800,000. Total current assets as of March 31, 2025 were therefore USD 51,250,000.
+
+NON-CURRENT ASSETS
+
+Property, plant, and equipment, net of accumulated depreciation, totalled USD 28,750,000. Intangible assets, principally consisting of acquired technology, customer relationships, and the NexaCore brand, had a carrying value of USD 19,400,000. Long-term investments and other non-current assets amounted to USD 8,600,000. Total non-current assets were USD 56,750,000, bringing the company's total assets as of March 31, 2025 to USD 108,000,000.
+
+CURRENT LIABILITIES
+
+Accounts payable and accrued liabilities as of the balance sheet date totalled USD 9,600,000. Deferred revenue from advance client payments stood at USD 7,250,000. The current portion of long-term borrowings, representing instalments due within twelve months on our term loan, was USD 5,000,000. Other current liabilities, including tax payables and employee-related accruals, amounted to USD 3,150,000. Total current liabilities were therefore USD 25,000,000.
+
+NON-CURRENT LIABILITIES
+
+Our long-term debt, specifically the non-current portion of our secured five-year term loan facility arranged in FY2022, had an outstanding principal balance of USD 22,500,000 as of March 31, 2025. Other non-current liabilities, including defined benefit pension obligations and deferred tax liabilities, amounted to USD 4,500,000. Total non-current liabilities were USD 27,000,000. In aggregate, our total liabilities as of March 31, 2025 amounted to USD 52,000,000.
+
+SHAREHOLDERS' EQUITY
+
+Total shareholders' equity as of March 31, 2025 was USD 56,000,000, comprising paid-up share capital of USD 5,000,000, share premium account of USD 18,000,000, and retained earnings of USD 33,000,000 accumulated since inception. The balance sheet identity holds: total assets of USD 108,000,000 equal total liabilities of USD 52,000,000 plus total equity of USD 56,000,000.
+
+TOTAL DEBT
+
+Our total financial debt as of year-end comprised the current portion of the term loan (USD 5,000,000) and the long-term non-current portion (USD 22,500,000), for a total debt balance of USD 27,500,000. We have no off-balance sheet borrowings or contingent debt arrangements.
+
+---
+
+LIQUIDITY AND CAPITAL RESOURCES
+
+NexaCore's liquidity position remained strong throughout FY2025. Cash flow from operating activities for the year amounted to USD 29,100,000, driven by strong net income and favourable working capital movements. Capital expenditures — representing purchases of servers, networking equipment, leasehold improvements, and investments in our proprietary software platforms — amounted to USD 11,800,000 for the fiscal year. After deducting capital expenditure, free cash flow for FY2025 was approximately USD 17,300,000.
+
+We believe our existing cash balance of USD 21,350,000, combined with our undrawn revolving credit facility of USD 15,000,000, provides ample liquidity to fund our operational needs and strategic initiatives through at least the next eighteen months.
+
+ACCOUNTS RECEIVABLE AND WORKING CAPITAL MANAGEMENT
+
+Our accounts receivable turnover remained healthy, with days sales outstanding averaging approximately 53 days during FY2025. This reflects the credit quality of our enterprise client base and the effectiveness of our collections function. Inventory levels were intentionally kept lean, consistent with our predominantly service-oriented business model.
+
+---
+
+EARNINGS PER SHARE AND CAPITAL STRUCTURE
+
+NexaCore had 50,000,000 ordinary shares outstanding throughout FY2025. Basic earnings per share for the fiscal year were USD 0.39, calculated as net income of USD 19,618,000 divided by 50,000,000 shares outstanding. There are no dilutive equity instruments outstanding that would materially affect diluted EPS.
+
+---
+
+RISK FACTORS
+
+While we are pleased with our FY2025 performance, management acknowledges the following principal risk factors:
+
+1. Revenue concentration: Our top five clients accounted for approximately 31 percent of total revenue in FY2025. The loss of any one of these clients without timely replacement could have a material impact on our financial results.
+
+2. Currency exposure: Approximately 59 percent of our revenue is denominated in currencies other than the US Dollar, primarily the Indian Rupee, Singapore Dollar, and UAE Dirham. While we employ natural hedging and selective forward contracts, exchange rate movements may impact our reported results.
+
+3. Talent retention: The competition for highly skilled technology professionals across all our geographies remains intense. We rely substantially on our ability to attract, train, and retain qualified personnel.
+
+4. Technology disruption: Rapid changes in cloud, AI, and cybersecurity technology could render certain of our offerings less competitive if we do not continue to invest in R&D and product development.
+
+5. Regulatory and compliance risk: Operating in multiple jurisdictions exposes us to varying regulatory requirements, data localisation rules, and compliance obligations that evolve frequently.
+
+---
+
+COMPLIANCE AND GOVERNANCE
+
+NexaCore Technologies Limited maintains comprehensive internal controls over financial reporting consistent with applicable standards. Our audit committee, comprising three independent non-executive directors, met six times during FY2025 and reviewed all material financial reporting matters.
+
+We are in compliance with all applicable tax regulations across our operating jurisdictions. Transfer pricing documentation for intercompany transactions has been maintained in accordance with the OECD guidelines and local country requirements.
+
+No material instances of non-compliance with financial regulations, data protection laws, or environmental obligations were identified during the year. Our external auditors, Grant Mackenzie & Associates LLP, issued an unqualified audit opinion on our FY2025 financial statements.
+
+---
+
+OUTLOOK
+
+Management enters FY2026 with cautious optimism. We expect revenue to grow in the range of 14 to 18 percent, driven by the full-year contribution of new client signings made in the second half of FY2025 and continued expansion of our AI analytics platform. We will continue to invest in talent development and geographic diversification while maintaining our commitment to disciplined cost management.
+
+We believe NexaCore is well-positioned to deliver sustainable long-term growth and shareholder value as the enterprise digitalisation wave continues to expand across our target markets.
+
+---
+
+END OF ANNUAL REPORT AND FINANCIAL STATEMENTS
+NexaCore Technologies Limited, FY2025
