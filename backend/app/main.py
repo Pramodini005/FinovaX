@@ -57,10 +57,19 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS
+# CORS — support explicit CORS_ORIGINS plus GoDaddy Airo preview/hosted origins cleanly with credentials
+_cors_origins = settings.cors_origins_list
+if "*" in _cors_origins:
+    _allow_origins = []
+    _allow_origin_regex = r"https?://.*"
+else:
+    _allow_origins = _cors_origins
+    _allow_origin_regex = r"https://([a-zA-Z0-9-]+\.)*(airoapp\.ai|godaddysites\.com)"
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
+    allow_origins=_allow_origins,
+    allow_origin_regex=_allow_origin_regex,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
