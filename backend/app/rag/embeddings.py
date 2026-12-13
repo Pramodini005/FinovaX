@@ -1,10 +1,13 @@
-"""Embedding service using SentenceTransformers.
+"""Embedding service supporting SentenceTransformers and low-memory Gemini API embeddings.
 
-Wraps the embedding model behind an interface that can be swapped
-to API-based embeddings later.
+Uses local SentenceTransformer models by default, and automatically switches to
+lightweight Google Gemini 384-d embeddings when running on memory-constrained
+Render instances (RENDER=true) or when EMBEDDING_PROVIDER=google is set.
 """
 
 import logging
+import math
+import os
 from typing import TYPE_CHECKING, Any
 
 from app.core.config import settings
@@ -16,6 +19,62 @@ logger = logging.getLogger(__name__)
 
 # Module-level singleton — loaded once, reused
 _model: Any = None
+
+
+def _should_use_gemini_embeddings() -> bool:
+    """Use Gemini HTTP embeddings on Render (512 MB RAM) or when explicitly configured."""
+    provider = os.getenv("EMBEDDING_PROVIDER", "").strip().lower()
+    if provider == "google":
+        return True
+    if provider == "local":
+        return False
+    return (
+        os.getenv("RENDER", "").strip().lower() == "true"
+        and bool(settings.google_api_key)
+        and settings.google_api_key != "test_key"
+    )
+
+
+def _l2_normalize(vec: list[float]) -> list[float]:
+    """Normalize embedding vector to unit L2 norm for cosine similarity."""
+    norm = math.sqrt(sum(x * x for x in vec))
+    if norm <= 0.0:
+        return vec
+    return [x / norm for x in vec]
+
+
+def _generate_gemini_embeddings(texts: list[str], dimensions: int = 384) -> list[list[float]]:
+    """Generate unit-normalized embeddings via Gemini batchEmbedContents without loading PyTorch."""
+    import httpx
+
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/"
+        f"models/gemini-embedding-001:batchEmbedContents?key={settings.google_api_key}"
+    )
+    all_vectors: list[list[float]] = []
+    batch_size = 100
+
+    with httpx.Client(timeout=60.0) as client:
+        for start in range(0, len(texts), batch_size):
+            batch = texts[start : start + batch_size]
+            payload = {
+                "requests": [
+                    {
+                        "model": "models/gemini-embedding-001",
+                        "content": {"parts": [{"text": text}]},
+                        "outputDimensionality": dimensions,
+                    }
+                    for text in batch
+                ]
+            }
+            resp = client.post(url, json=payload)
+            if resp.status_code != 200:
+                raise RuntimeError(f"Gemini embedding API error {resp.status_code}: {resp.text[:300]}")
+            data = resp.json()
+            for emb in data.get("embeddings", []):
+                all_vectors.append(_l2_normalize(emb["values"]))
+
+    return all_vectors
 
 
 def get_embedding_model() -> "SentenceTransformer":
@@ -46,6 +105,8 @@ def generate_embeddings(texts: list[str]) -> list[list[float]]:
         return []
 
     try:
+        if _should_use_gemini_embeddings():
+            return _generate_gemini_embeddings(texts, dimensions=384)
         model = get_embedding_model()
         embeddings = model.encode(texts, show_progress_bar=False, convert_to_numpy=True)
         return embeddings.tolist()
