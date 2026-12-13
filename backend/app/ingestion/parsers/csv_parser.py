@@ -4,7 +4,7 @@ Extracts tabular data from CSV files with row-level provenance.
 """
 
 import pandas as pd
-from app.ingestion.parsers.pdf_parser import ParsedDocument, ParsedPage
+from app.ingestion.parsers.models import ParsedDocument, ParsedPage
 
 
 def parse_csv(file_path: str) -> ParsedDocument:

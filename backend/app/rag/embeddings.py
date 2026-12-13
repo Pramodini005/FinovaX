@@ -49,8 +49,9 @@ def _generate_gemini_embeddings(texts: list[str], dimensions: int = 384) -> list
 
     url = (
         "https://generativelanguage.googleapis.com/v1beta/"
-        f"models/gemini-embedding-001:batchEmbedContents?key={settings.google_api_key}"
+        "models/gemini-embedding-001:batchEmbedContents"
     )
+    headers = {"x-goog-api-key": settings.google_api_key}
     all_vectors: list[list[float]] = []
     batch_size = 100
 
@@ -67,7 +68,7 @@ def _generate_gemini_embeddings(texts: list[str], dimensions: int = 384) -> list
                     for text in batch
                 ]
             }
-            resp = client.post(url, json=payload)
+            resp = client.post(url, json=payload, headers=headers)
             if resp.status_code != 200:
                 raise RuntimeError(f"Gemini embedding API error {resp.status_code}: {resp.text[:300]}")
             data = resp.json()

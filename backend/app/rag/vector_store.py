@@ -20,14 +20,19 @@ _collection: Any = None
 def get_chromadb_client():
     """Get or create the ChromaDB client.
 
-    Uses local persistent client for reliable embedded vector storage without external dependencies.
+    Uses local persistent client with anonymized telemetry disabled to avoid
+    spawning background telemetry threads/queues in low-memory environments.
     """
     global _client
     if _client is None:
         import chromadb
+        from chromadb.config import Settings as ChromaSettings
 
         logger.info("Initializing embedded Persistent ChromaDB client at ./chroma_data")
-        _client = chromadb.PersistentClient(path="./chroma_data")
+        _client = chromadb.PersistentClient(
+            path="./chroma_data",
+            settings=ChromaSettings(anonymized_telemetry=False),
+        )
     return _client
 
 
@@ -39,20 +44,26 @@ def get_collection() -> "chromadb.Collection":
     global _collection
     if _collection is None:
         import chromadb
+        from chromadb.config import Settings as ChromaSettings
 
         client = get_chromadb_client()
         try:
             _collection = client.get_or_create_collection(
                 name=settings.chromadb_collection,
                 metadata={"hnsw:space": "cosine"},  # cosine similarity
+                embedding_function=None,
             )
         except Exception as exc:
             logger.warning(f"Failed to get/create collection via current client: {exc}. Falling back to local persistent client.")
             # Reset client to local persistent client
-            _client = chromadb.PersistentClient(path="./chroma_data")
+            _client = chromadb.PersistentClient(
+                path="./chroma_data",
+                settings=ChromaSettings(anonymized_telemetry=False),
+            )
             _collection = _client.get_or_create_collection(
                 name=settings.chromadb_collection,
                 metadata={"hnsw:space": "cosine"},
+                embedding_function=None,
             )
         logger.info(f"ChromaDB collection '{settings.chromadb_collection}' ready. "
                     f"Current count: {_collection.count()}")

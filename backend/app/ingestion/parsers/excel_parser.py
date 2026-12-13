@@ -4,7 +4,7 @@ Extracts data from each sheet with sheet-name provenance.
 """
 
 import openpyxl
-from app.ingestion.parsers.pdf_parser import ParsedDocument, ParsedPage
+from app.ingestion.parsers.models import ParsedDocument, ParsedPage
 
 
 def parse_excel(file_path: str) -> ParsedDocument:
@@ -28,29 +28,31 @@ def parse_excel(file_path: str) -> ParsedDocument:
         raise ValueError(f"Failed to open Excel file: {e}")
 
     pages: list[ParsedPage] = []
+    sheet_names: list[str] = []
+    try:
+        sheet_names = list(wb.sheetnames)
+        for sheet_idx, sheet_name in enumerate(sheet_names):
+            sheet = wb[sheet_name]
+            rows = []
+            table_data = []
 
-    for sheet_idx, sheet_name in enumerate(wb.sheetnames):
-        sheet = wb[sheet_name]
-        rows = []
-        table_data = []
+            for row in sheet.iter_rows(values_only=True):
+                # Convert cell values to strings
+                str_row = [str(cell) if cell is not None else "" for cell in row]
+                if any(cell.strip() for cell in str_row):
+                    rows.append(" | ".join(str_row))
+                    table_data.append(str_row)
 
-        for row in sheet.iter_rows(values_only=True):
-            # Convert cell values to strings
-            str_row = [str(cell) if cell is not None else "" for cell in row]
-            if any(cell.strip() for cell in str_row):
-                rows.append(" | ".join(str_row))
-                table_data.append(str_row)
-
-        if rows:
-            text = f"[Sheet: {sheet_name}]\n" + "\n".join(rows)
-            pages.append(ParsedPage(
-                page_number=sheet_idx + 1,
-                text=text,
-                tables=[table_data] if table_data else [],
-                source_type="table",
-            ))
-
-    wb.close()
+            if rows:
+                text = f"[Sheet: {sheet_name}]\n" + "\n".join(rows)
+                pages.append(ParsedPage(
+                    page_number=sheet_idx + 1,
+                    text=text,
+                    tables=[table_data] if table_data else [],
+                    source_type="table",
+                ))
+    finally:
+        wb.close()
 
     if not pages:
         raise ValueError("Excel file has no readable content.")
@@ -58,5 +60,5 @@ def parse_excel(file_path: str) -> ParsedDocument:
     return ParsedDocument(
         pages=pages,
         total_pages=len(pages),
-        metadata={"format": "xlsx", "sheet_names": wb.sheetnames if hasattr(wb, 'sheetnames') else []},
+        metadata={"format": "xlsx", "sheet_names": sheet_names},
     )

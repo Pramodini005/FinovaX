@@ -44,7 +44,8 @@ async def upload_document(
     extension = validate_file_extension(original_filename)
 
     content = await file.read()
-    validate_file_size(len(content))
+    file_size = len(content)
+    validate_file_size(file_size)
     validate_file_content_bytes(content, extension)
 
     # Lazy import heavy parsers/embeddings/ChromaDB so FastAPI binds port fast on boot
@@ -55,6 +56,7 @@ async def upload_document(
     stored_filename = f"{document_id}.{extension}"
 
     file_path = await save_upload_file(content, stored_filename, document_id)
+    del content  # Free uploaded bytes buffer before parsing/chunking/embedding
 
     document = Document(
         id=document_id,
@@ -62,7 +64,7 @@ async def upload_document(
         filename=stored_filename,
         original_filename=original_filename,
         document_type=extension,
-        file_size=len(content),
+        file_size=file_size,
         file_path=file_path,
         status=DocumentStatus.PENDING,
     )

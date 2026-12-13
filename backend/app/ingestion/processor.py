@@ -4,6 +4,7 @@ Orchestrates the complete pipeline:
 validate → parse → clean → chunk → embed → store in ChromaDB + PostgreSQL.
 """
 
+import gc
 import uuid
 import logging
 import os
@@ -396,5 +397,7 @@ async def process_document(
         except Exception as inner_e:
             logger.error(f"Failed to persist failure status for {document_id}: {inner_e}")
         return document
+    finally:
+        gc.collect()
 
 

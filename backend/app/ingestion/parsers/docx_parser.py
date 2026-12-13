@@ -4,7 +4,7 @@ Extracts paragraphs and tables from Word documents.
 """
 
 from docx import Document as DocxDocument
-from app.ingestion.parsers.pdf_parser import ParsedDocument, ParsedPage
+from app.ingestion.parsers.models import ParsedDocument, ParsedPage
 
 
 def parse_docx(file_path: str) -> ParsedDocument:
