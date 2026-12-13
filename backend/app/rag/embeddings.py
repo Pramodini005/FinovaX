@@ -5,20 +5,25 @@ to API-based embeddings later.
 """
 
 import logging
-from sentence_transformers import SentenceTransformer
+from typing import TYPE_CHECKING, Any
 
 from app.core.config import settings
+
+if TYPE_CHECKING:
+    from sentence_transformers import SentenceTransformer
 
 logger = logging.getLogger(__name__)
 
 # Module-level singleton — loaded once, reused
-_model: SentenceTransformer | None = None
+_model: Any = None
 
 
-def get_embedding_model() -> SentenceTransformer:
+def get_embedding_model() -> "SentenceTransformer":
     """Get or lazily load the sentence-transformer embedding model."""
     global _model
     if _model is None:
+        from sentence_transformers import SentenceTransformer
+
         logger.info(f"Loading embedding model: {settings.embedding_model}")
         _model = SentenceTransformer(settings.embedding_model)
         logger.info("Embedding model loaded successfully.")

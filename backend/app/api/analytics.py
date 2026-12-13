@@ -12,7 +12,6 @@ from app.models.document import Document
 from app.models.finding import Finding
 from app.models.financial_data import FinancialDataRecord
 from app.core.security import get_current_user
-from app.services.pdf_generator import generate_executive_dossier_pdf
 from app.services.audit_inspector import get_audit_evidence
 
 logger = logging.getLogger(__name__)
@@ -165,6 +164,7 @@ async def api_export_executive_pdf(
         db=db,
     )
     target_entity = entity_name or (historical_periods[0]["entity_name"] if historical_periods else "Corporate Entity")
+    from app.services.pdf_generator import generate_executive_dossier_pdf
     pdf_bytes = generate_executive_dossier_pdf(target_entity, historical_periods)
 
     clean_name = "".join(c for c in target_entity if c.isalnum() or c in ("-", "_")).strip() or "Entity"

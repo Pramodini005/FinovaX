@@ -3,7 +3,9 @@
 Configures CORS, registers routers, and manages application lifecycle.
 """
 
-import torch  # noqa: F401 — Must precede C-extensions like PyMuPDF on Windows
+import sys
+if sys.platform == "win32":
+    import torch  # noqa: F401 — Must precede C-extensions like PyMuPDF on Windows
 import logging
 from contextlib import asynccontextmanager
 

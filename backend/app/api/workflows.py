@@ -16,7 +16,6 @@ from app.models.document import Document
 from app.models.financial_data import FinancialDataRecord
 from app.models.workflow import Workflow, WorkflowStep
 from app.core.security import get_current_user
-from app.workflows.financial_workflow import start_workflow
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/workflows", tags=["Workflows"])
@@ -373,6 +372,8 @@ async def api_start_workflow(
         )
 
     try:
+        from app.workflows.financial_workflow import start_workflow
+
         # Run the LangGraph workflow using the canonical entity
         result = await start_workflow(
             query=request.query,

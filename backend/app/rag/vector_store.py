@@ -4,16 +4,17 @@ Manages the ChromaDB collection for document chunks — upsert, query, delete.
 """
 
 import logging
-from typing import Optional
-import chromadb
-from chromadb.config import Settings as ChromaSettings
+from typing import TYPE_CHECKING, Any
 
 from app.core.config import settings
 
+if TYPE_CHECKING:
+    import chromadb
+
 logger = logging.getLogger(__name__)
 
-_client = None  # type: Optional[chromadb.HttpClient]
-_collection = None  # type: Optional[chromadb.Collection]
+_client: Any = None
+_collection: Any = None
 
 
 def get_chromadb_client():
@@ -23,18 +24,22 @@ def get_chromadb_client():
     """
     global _client
     if _client is None:
+        import chromadb
+
         logger.info("Initializing embedded Persistent ChromaDB client at ./chroma_data")
         _client = chromadb.PersistentClient(path="./chroma_data")
     return _client
 
 
-def get_collection() -> chromadb.Collection:
+def get_collection() -> "chromadb.Collection":
     """Get or create the document chunks collection.
 
     Attempts to use the configured client (HTTP or local persistent). If the HTTP server is unavailable or raises an error during collection creation, falls back to a persistent client and retries.
     """
     global _collection
     if _collection is None:
+        import chromadb
+
         client = get_chromadb_client()
         try:
             _collection = client.get_or_create_collection(

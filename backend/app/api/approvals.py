@@ -14,7 +14,6 @@ from app.models.approval import Approval
 from app.models.finding import Finding
 from app.models.workflow import Workflow
 from app.core.security import get_current_user
-from app.workflows.financial_workflow import build_financial_workflow
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/approvals", tags=["Approvals"])

@@ -16,7 +16,6 @@ from app.ingestion.validators import (
     validate_file_extension, validate_file_size,
     validate_file_content_bytes, sanitize_filename,
 )
-from app.ingestion.processor import save_upload_file, process_document
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/documents", tags=["Documents"])
@@ -47,6 +46,9 @@ async def upload_document(
     content = await file.read()
     validate_file_size(len(content))
     validate_file_content_bytes(content, extension)
+
+    # Lazy import heavy parsers/embeddings/ChromaDB so FastAPI binds port fast on boot
+    from app.ingestion.processor import save_upload_file, process_document
 
     # Create document record
     document_id = str(uuid.uuid4())

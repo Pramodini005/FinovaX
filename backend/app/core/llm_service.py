@@ -5,17 +5,19 @@ Can be swapped via LLM_PROVIDER env var.
 """
 
 import logging
-from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_core.language_models.chat_models import BaseChatModel
+from typing import TYPE_CHECKING, Any
 
 from app.core.config import settings
 
+if TYPE_CHECKING:
+    from langchain_core.language_models.chat_models import BaseChatModel
+
 logger = logging.getLogger(__name__)
 
-_llm: BaseChatModel | None = None
+_llm: Any = None
 
 
-def get_llm() -> BaseChatModel:
+def get_llm() -> "BaseChatModel":
     """Get or create the LLM instance based on configuration."""
     global _llm
     if _llm is not None:
@@ -72,6 +74,7 @@ async def generate_answer(
         RuntimeError: If the LLM call fails after all retries.
     """
     import asyncio
+    from langchain_core.messages import HumanMessage, SystemMessage
 
     if not system_prompt:
         system_prompt = (
