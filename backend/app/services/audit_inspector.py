@@ -123,7 +123,8 @@ async def get_audit_evidence(
     entity_name: str,
     period: str,
     metric: str,
-    db: AsyncSession
+    db: AsyncSession,
+    user_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Retrieve full audit evidence for a specific metric in a financial period."""
     clean_metric = metric.lower().strip()
@@ -131,8 +132,8 @@ async def get_audit_evidence(
 
     # Handle derived ratio metrics (profit_margin, debt_to_equity)
     if clean_metric == "profit_margin":
-        num_res = await get_audit_evidence(entity_name, period, "profit", db)
-        den_res = await get_audit_evidence(entity_name, period, "revenue", db)
+        num_res = await get_audit_evidence(entity_name, period, "profit", db, user_id=user_id)
+        den_res = await get_audit_evidence(entity_name, period, "revenue", db, user_id=user_id)
         num_val = float(num_res.get("value", 0))
         den_val = float(den_res.get("value", 0))
         ratio_val = round((num_val / den_val * 100), 1) if den_val > 0 else 0.0
@@ -164,8 +165,8 @@ async def get_audit_evidence(
         }
 
     if clean_metric == "debt_to_equity":
-        num_res = await get_audit_evidence(entity_name, period, "total_debt", db)
-        den_res = await get_audit_evidence(entity_name, period, "total_equity", db)
+        num_res = await get_audit_evidence(entity_name, period, "total_debt", db, user_id=user_id)
+        den_res = await get_audit_evidence(entity_name, period, "total_equity", db, user_id=user_id)
         num_val = float(num_res.get("value", 0))
         den_val = float(den_res.get("value", 0))
         ratio_val = round((num_val / den_val), 2) if den_val > 0 else 0.0
@@ -199,14 +200,18 @@ async def get_audit_evidence(
     # Direct financial data record lookup
     candidates = FIELD_CANDIDATES.get(clean_metric, [clean_metric])
 
+    conditions = [
+        FinancialDataRecord.entity_name == entity_name,
+        FinancialDataRecord.period_label == period,
+        FinancialDataRecord.field_name.in_(candidates),
+    ]
+    if user_id:
+        conditions.append(Document.owner_id == user_id)
+
     stmt = (
         select(FinancialDataRecord, Document)
-        .outerjoin(Document, FinancialDataRecord.document_id == Document.id)
-        .where(
-            FinancialDataRecord.entity_name == entity_name,
-            FinancialDataRecord.period_label == period,
-            FinancialDataRecord.field_name.in_(candidates)
-        )
+        .join(Document, FinancialDataRecord.document_id == Document.id)
+        .where(*conditions)
         .limit(1)
     )
     result = await db.execute(stmt)

@@ -450,53 +450,42 @@ class ReportGenerationAgent:
         if nm_val is not None:
             score = max(10, min(100, float(nm_val) * 4))
             radar_axes.append(("Profitability", score, f"{float(nm_val):.1f}%"))
-        else:
-            radar_axes.append(("Profitability", 60.0, "60.0%"))
 
         if de_val is not None:
             # lower debt to equity is safer -> higher score
             score = max(10, min(100, 100 - float(de_val) * 22))
             radar_axes.append(("Leverage Safety", score, f"{float(de_val):.2f}x D/E"))
-        else:
-            radar_axes.append(("Leverage Safety", 70.0, "1.0x D/E"))
 
         if cr_val is not None:
             score = max(10, min(100, float(cr_val) * 40))
             radar_axes.append(("Liquidity", score, f"{float(cr_val):.2f}x CR"))
-        else:
-            radar_axes.append(("Liquidity", 65.0, "1.5x CR"))
 
         if at_val is not None:
             score = max(10, min(100, float(at_val) * 60))
             radar_axes.append(("Asset Turnover", score, f"{float(at_val):.2f}x"))
-        else:
-            radar_axes.append(("Asset Turnover", 55.0, "0.9x"))
 
         if gm_val is not None:
             score = max(10, min(100, float(gm_val) * 1.5))
             radar_axes.append(("Gross Strength", score, f"{float(gm_val):.1f}%"))
-        else:
-            radar_axes.append(("Gross Strength", 75.0, "50.0%"))
 
         if roe_val is not None:
             score = max(10, min(100, float(roe_val) * 3))
             radar_axes.append(("ROE Efficiency", score, f"{float(roe_val):.1f}%"))
-        else:
-            radar_axes.append(("ROE Efficiency", 70.0, "20.0%"))
 
         if len(radar_axes) >= 4:
             svg_radar = _generate_svg_radar_chart("Institutional Financial Health Hexagon (Multivariate Radar)", radar_axes)
             secs.append(f"<div class='section'><h2>Financial Resilience &amp; Solvency Hexagon</h2><div class='chart-box'>{svg_radar}</div></div>")
 
-        # 2. Advanced DuPont 3-Stage Model Decomposition
-        nm = float(nm_val) if nm_val is not None else 14.1
-        at = float(at_val) if at_val is not None else 0.91
-        de = float(de_val) if de_val is not None else 0.39
-        # Assets / Equity = 1 + Debt/Equity (approx) or derived
-        em = 1.0 + de if de >= 0 else 1.5
-        roe = float(roe_val) if roe_val is not None else (nm * at * em)
-        svg_dupont = _generate_svg_dupont_flow("DuPont 3-Stage Model (Return on Equity Decomposition)", nm, at, em, roe)
-        secs.append(f"<div class='section'><h2>DuPont 3-Stage ROE Model (Shareholder Value Engine)</h2><div class='chart-box'>{svg_dupont}</div></div>")
+        # 2. Advanced DuPont 3-Stage Model Decomposition (only when all real inputs exist)
+        if nm_val is not None and at_val is not None and de_val is not None:
+            nm = float(nm_val)
+            at = float(at_val)
+            de = float(de_val)
+            em = 1.0 + de if de >= 0 else None
+            if em is not None:
+                roe = float(roe_val) if roe_val is not None else (nm * at * em)
+                svg_dupont = _generate_svg_dupont_flow("DuPont 3-Stage Model (Return on Equity Decomposition)", nm, at, em, roe)
+                secs.append(f"<div class='section'><h2>DuPont 3-Stage ROE Model (Shareholder Value Engine)</h2><div class='chart-box'>{svg_dupont}</div></div>")
 
         # 3. Bar Charts: Profitability Ratios
         PROFIT = ["gross_profit_margin", "net_profit_margin", "return_on_assets", "return_on_equity"]

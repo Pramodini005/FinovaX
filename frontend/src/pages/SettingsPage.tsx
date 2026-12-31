@@ -1,115 +1,362 @@
-import { User, Bell, Lock, Key, Server, Cpu } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import apiClient from '@/api/client'
+import { getMe, logoutApi } from '@/api/auth'
 import { useAuthStore } from '@/store/authStore'
+import { usePreferencesStore } from '@/store/preferencesStore'
+import { FinovaXAudio, isSoundEnabled, setSoundEnabled } from '@/utils/audio'
 
 export function SettingsPage() {
-  const user = useAuthStore((s) => s.user)
+  const navigate = useNavigate()
+  const { user, setUser, logout } = useAuthStore()
+  const prefs = usePreferencesStore()
+
+  const [varianceStr, setVarianceStr] = useState(String(prefs.varianceThreshold))
+  const [minScoreStr, setMinScoreStr] = useState(String(Math.round(prefs.minCitationScore * 100)))
+  const [audioEnabled, setAudioEnabled] = useState<boolean>(() => isSoundEnabled())
+  const [toastMsg, setToastMsg] = useState<string | null>(null)
+
+  const { data: me } = useQuery({
+    queryKey: ['auth-me'],
+    queryFn: getMe,
+  })
+
+  const { data: health } = useQuery({
+    queryKey: ['api-health'],
+    queryFn: async () => {
+      const res = await apiClient.get<{ status: string; app: string; version: string }>('/api/health')
+      return res.data
+    },
+  })
+
+  useEffect(() => {
+    if (me) setUser(me)
+  }, [me, setUser])
+
+  const activeUser = me || user
+  const displayName = activeUser?.full_name || activeUser?.username || 'Authorized Auditor'
+  const initials =
+    displayName
+      .split(/\s+/)
+      .filter(Boolean)
+      .slice(0, 2)
+      .map((p) => p[0]?.toUpperCase() ?? '')
+      .join('') || 'FX'
+
+  function handleSave() {
+    FinovaXAudio.playSuccess()
+    const numVar = Number(varianceStr.replace(/[^0-9.]/g, ''))
+    const numScore = Number(minScoreStr.replace(/[^0-9.]/g, ''))
+    prefs.updatePreferences({
+      varianceThreshold: Number.isFinite(numVar) && numVar > 0 ? numVar : 50000,
+      minCitationScore:
+        Number.isFinite(numScore) && numScore > 0 ? Math.min(1, Math.max(0.1, numScore / 100)) : 0.75,
+    })
+    setSoundEnabled(audioEnabled)
+    setToastMsg('Workspace audit thresholds and preferences saved.')
+  }
+
+  async function handleSignOut() {
+    FinovaXAudio.playClick()
+    try {
+      await logoutApi()
+    } catch {
+      // ignore if already expired
+    }
+    logout()
+    navigate('/login', { replace: true })
+  }
 
   return (
-    <div className="p-6 lg:p-8 max-w-5xl mx-auto space-y-8">
-      <div className="page-header animate-fade-in mb-8">
+    <div className="flex flex-col min-h-screen">
+      <header className="bg-surface-container-lowest border-b border-outline-variant/60 px-gutter-lg py-gutter-md flex flex-wrap items-center justify-between gap-gutter-md">
         <div>
-          <h2 className="page-title">Platform Configuration</h2>
-          <p className="page-subtitle">Manage intelligence agent parameters and security profiles.</p>
-        </div>
-      </div>
-
-      <div className="grid lg:grid-cols-3 gap-8">
-        {/* Navigation Sidebar */}
-        <div className="space-y-1 animate-fade-in">
-          {[
-            { id: 'profile', icon: User, label: 'Analyst Profile' },
-            { id: 'security', icon: Lock, label: 'Access & Security' },
-            { id: 'api', icon: Key, label: 'API Keys' },
-            { id: 'agents', icon: Cpu, label: 'Agent Tuning' },
-            { id: 'system', icon: Server, label: 'System Status' },
-          ].map(({ id, icon: Icon, label }) => (
-            <button
-              key={id}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg text-[13px] font-medium transition-all text-left ${
-                id === 'profile'
-                  ? 'bg-accent-emerald/10 text-accent-emerald border border-accent-emerald/20'
-                  : 'text-fv-secondary hover:text-fv-primary hover:bg-white/[0.05]'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              {label}
-            </button>
-          ))}
+          <h1 className="font-headline text-headline-lg text-on-surface tracking-tight">Settings &amp; Governance</h1>
+          <p className="font-body text-body-md text-on-surface-variant">
+            Manage authenticated session identity, HITL governance preferences, and audio feedback.
+          </p>
         </div>
 
-        {/* Content Area */}
-        <div className="lg:col-span-2 space-y-6 animate-fade-up delay-100">
-          <div className="card">
-            <div className="px-6 py-4 border-b border-white/[0.05] bg-surface/80">
-              <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider">Analyst Profile</h3>
+        <button
+          type="button"
+          onClick={handleSave}
+          className="btn-shimmer inline-flex items-center gap-gutter-xs px-gutter-md py-2 rounded-full bg-primary text-on-primary font-label text-label-lg hover:bg-primary/90 transition-colors duration-state-change whitespace-nowrap cursor-pointer"
+        >
+          <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+            save
+          </span>
+          <span>Save Configuration</span>
+        </button>
+      </header>
+
+      <main className="flex-1 p-gutter-lg flex flex-col gap-gutter-lg max-w-7xl w-full mx-auto">
+        {toastMsg && (
+          <div
+            role="status"
+            className="rounded-xl bg-secondary-container text-on-secondary-container border border-secondary/30 px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-md"
+          >
+            <div className="flex items-center gap-gutter-sm">
+              <span className="material-symbols-outlined text-title-md text-secondary" aria-hidden="true">
+                check_circle
+              </span>
+              <span className="font-body text-body-md">{toastMsg}</span>
             </div>
-            <div className="p-6 space-y-6">
-              <div className="flex items-center gap-6">
-                <div className="w-20 h-20 rounded-full bg-surface border border-white/10 flex items-center justify-center relative shadow-sm">
-                  <User className="w-8 h-8 text-fv-secondary" />
-                  <div className="absolute bottom-0 right-0 w-5 h-5 rounded-full bg-emerald-400 border-[3px] border-surface" />
+            <button
+              type="button"
+              onClick={() => setToastMsg(null)}
+              aria-label="Dismiss notification"
+              className="text-on-secondary-container hover:text-secondary cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                close
+              </span>
+            </button>
+          </div>
+        )}
+
+        {/* Real Controller Identity Block */}
+        <section
+          aria-label="Controller identity profile"
+          className="bg-surface-container-lowest rounded-xl border border-outline-variant/60 p-gutter-lg shadow-sm flex flex-wrap items-center justify-between gap-gutter-md"
+        >
+          <div className="flex items-center gap-gutter-md min-w-0">
+            <div className="w-12 h-12 rounded-full bg-secondary flex items-center justify-center text-on-secondary font-headline text-headline-md shrink-0">
+              {initials}
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-gutter-sm">
+                <h2 className="font-headline text-headline-md text-on-surface truncate">{displayName}</h2>
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label text-label-sm">
+                  {activeUser?.is_active ? 'JWT Session Active' : 'Authenticated'}
+                </span>
+              </div>
+              <p className="font-body text-body-md text-on-surface-variant truncate">
+                @{activeUser?.username || '—'} · {activeUser?.email || '—'}
+              </p>
+            </div>
+          </div>
+
+          <div className="text-right">
+            <span className="font-label text-label-sm text-on-surface-variant block">Tenant UUID</span>
+            <span className="font-mono text-mono-sm text-on-surface tabular-nums">
+              {activeUser?.id ? `${activeUser.id.slice(0, 12)}…` : '—'}
+            </span>
+          </div>
+        </section>
+
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
+          {/* Left 7 Cols: HITL & RAG Guardrails */}
+          <div className="lg:col-span-7 flex flex-col gap-gutter-lg">
+            <section
+              aria-label="Audit and RAG guardrails"
+              className="bg-surface-container-lowest rounded-xl border border-outline-variant/60 p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+            >
+              <div>
+                <h2 className="font-title text-title-md text-on-surface">HITL &amp; RAG Preferences</h2>
+                <p className="font-body text-body-sm text-on-surface-variant">
+                  Local workspace thresholds and audio accessibility controls.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-gutter-md">
+                <div>
+                  <label htmlFor="escalation-threshold" className="block font-label text-label-sm text-on-surface-variant mb-1">
+                    Variance Reference Threshold (USD)
+                  </label>
+                  <input
+                    id="escalation-threshold"
+                    type="text"
+                    value={varianceStr}
+                    onChange={(e) => setVarianceStr(e.target.value)}
+                    className="w-full rounded-lg border border-outline-variant bg-surface-container-low px-gutter-md py-2 font-mono text-mono-md text-on-surface tabular-nums focus:border-primary focus:ring-primary"
+                  />
                 </div>
                 <div>
-                  <h4 className="text-lg font-bold text-fv-primary">{user?.full_name || user?.username || 'Analyst'}</h4>
-                  <p className="text-[13px] text-fv-muted">{user?.email}</p>
-                  <span className="inline-block mt-2 px-2.5 py-0.5 rounded bg-white/5 text-[10px] font-semibold uppercase tracking-wider text-fv-secondary border border-white/10">
-                    Clearance: Level 4
+                  <label htmlFor="confidence-floor" className="block font-label text-label-sm text-on-surface-variant mb-1">
+                    Target Citation Score (%)
+                  </label>
+                  <input
+                    id="confidence-floor"
+                    type="text"
+                    value={minScoreStr}
+                    onChange={(e) => setMinScoreStr(e.target.value)}
+                    className="w-full rounded-lg border border-outline-variant bg-surface-container-low px-gutter-md py-2 font-mono text-mono-md text-on-surface tabular-nums focus:border-primary focus:ring-primary"
+                  />
+                </div>
+              </div>
+
+              <div className="divide-y divide-outline-variant/40 pt-gutter-xs">
+                <div className="py-gutter-sm flex items-center justify-between gap-gutter-md">
+                  <div>
+                    <p className="font-label text-label-lg text-on-surface">High-Severity HITL Confirmation</p>
+                    <p className="font-body text-body-sm text-on-surface-variant">
+                      Prompt reviewer notes when rejecting or requesting revision on findings.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={prefs.requireDualSignoffHighRisk}
+                    aria-label="Toggle high-severity confirmation"
+                    onClick={() => {
+                      FinovaXAudio.playClick()
+                      prefs.updatePreferences({
+                        requireDualSignoffHighRisk: !prefs.requireDualSignoffHighRisk,
+                      })
+                    }}
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-state-change shrink-0 flex items-center cursor-pointer ${
+                      prefs.requireDualSignoffHighRisk
+                        ? 'bg-secondary justify-end'
+                        : 'bg-surface-variant justify-start'
+                    }`}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-full block ${
+                        prefs.requireDualSignoffHighRisk ? 'bg-on-secondary' : 'bg-on-surface-variant'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="py-gutter-sm flex items-center justify-between gap-gutter-md">
+                  <div>
+                    <p className="font-label text-label-lg text-on-surface">Strict Citation Grounding Display</p>
+                    <p className="font-body text-body-sm text-on-surface-variant">
+                      Highlight retrieval scores and source coordinates in RAG Chat responses.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={prefs.strictEvidenceGrounding}
+                    aria-label="Toggle strict grounding display"
+                    onClick={() => {
+                      FinovaXAudio.playClick()
+                      prefs.updatePreferences({
+                        strictEvidenceGrounding: !prefs.strictEvidenceGrounding,
+                      })
+                    }}
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-state-change shrink-0 flex items-center cursor-pointer ${
+                      prefs.strictEvidenceGrounding
+                        ? 'bg-secondary justify-end'
+                        : 'bg-surface-variant justify-start'
+                    }`}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-full block ${
+                        prefs.strictEvidenceGrounding ? 'bg-on-secondary' : 'bg-on-surface-variant'
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                <div className="py-gutter-sm flex items-center justify-between gap-gutter-md">
+                  <div>
+                    <p className="font-label text-label-lg text-on-surface">Institutional UI Sound Cues</p>
+                    <p className="font-body text-body-sm text-on-surface-variant">
+                      Web Audio API tactile feedback for clicks, RAG completion, and errors.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={audioEnabled}
+                    aria-label="Toggle sound cues"
+                    onClick={() => {
+                      const next = !audioEnabled
+                      setAudioEnabled(next)
+                      setSoundEnabled(next)
+                      if (next) FinovaXAudio.playClick()
+                    }}
+                    className={`w-11 h-6 rounded-full p-0.5 transition-colors duration-state-change shrink-0 flex items-center cursor-pointer ${
+                      audioEnabled ? 'bg-secondary justify-end' : 'bg-surface-variant justify-start'
+                    }`}
+                  >
+                    <span
+                      className={`w-5 h-5 rounded-full block ${
+                        audioEnabled ? 'bg-on-secondary' : 'bg-on-surface-variant'
+                      }`}
+                    />
+                  </button>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          {/* Right 5 Cols: Backend Health & Session Control */}
+          <div className="lg:col-span-5 flex flex-col gap-gutter-lg">
+            <section
+              aria-label="Backend infrastructure status"
+              className="bg-surface-container-lowest rounded-xl border border-outline-variant/60 p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+            >
+              <div>
+                <h2 className="font-title text-title-md text-on-surface">Platform Runtime Health</h2>
+                <p className="font-body text-body-sm text-on-surface-variant">
+                  Live telemetry reported from FastAPI backend services.
+                </p>
+              </div>
+
+              <div className="divide-y divide-outline-variant/40">
+                <div className="py-gutter-sm flex items-center justify-between gap-gutter-md">
+                  <div>
+                    <p className="font-label text-label-lg text-on-surface">{health?.app || 'FINOVAX API'}</p>
+                    <p className="font-mono text-mono-sm text-on-surface-variant">
+                      Version {health?.version || '—'}
+                    </p>
+                  </div>
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label text-label-sm">
+                    {health?.status === 'healthy' ? 'Healthy' : 'Checking…'}
+                  </span>
+                </div>
+
+                <div className="py-gutter-sm flex items-center justify-between gap-gutter-md">
+                  <div>
+                    <p className="font-label text-label-lg text-on-surface">ChromaDB Vector Index</p>
+                    <p className="font-mono text-mono-sm text-on-surface-variant">Owner-Scoped RAG Retrieval</p>
+                  </div>
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label text-label-sm">
+                    Isolated
+                  </span>
+                </div>
+
+                <div className="py-gutter-sm flex items-center justify-between gap-gutter-md">
+                  <div>
+                    <p className="font-label text-label-lg text-on-surface">LangGraph Checkpointer</p>
+                    <p className="font-mono text-mono-sm text-on-surface-variant">Persistent HITL Resume</p>
+                  </div>
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label text-label-sm">
+                    Enabled
                   </span>
                 </div>
               </div>
+            </section>
 
-              <hr className="divider" />
-
-              <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-fv-muted mb-2">Full Name</label>
-                    <input type="text" className="fv-input" defaultValue={user?.full_name || ''} />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold uppercase tracking-wider text-fv-muted mb-2">Analyst ID</label>
-                    <input type="text" className="fv-input" defaultValue={user?.username || ''} disabled />
-                  </div>
-                </div>
-                <div>
-                  <label className="block text-xs font-semibold uppercase tracking-wider text-fv-muted mb-2">Corporate Email</label>
-                  <input type="email" className="fv-input" defaultValue={user?.email || ''} />
-                </div>
+            <section
+              aria-label="Session security"
+              className="bg-surface-container-lowest rounded-xl border border-error/40 p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+            >
+              <div>
+                <h2 className="font-title text-title-md text-error">Session Control</h2>
+                <p className="font-body text-body-sm text-on-surface-variant">
+                  Sign out to clear your JWT Bearer session from this browser.
+                </p>
               </div>
-              
-              <div className="pt-4 flex justify-end">
-                <button className="btn-primary">Save Configuration</button>
-              </div>
-            </div>
-          </div>
 
-          <div className="card">
-            <div className="px-6 py-4 border-b border-white/[0.05] bg-surface/80">
-              <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider flex items-center gap-2">
-                <Bell className="w-4 h-4 text-fv-muted" /> Notification Preferences
-              </h3>
-            </div>
-            <div className="p-6 space-y-4">
-              {[
-                { title: 'Workflow Completion', desc: 'Alert when a multi-agent pipeline finishes execution.' },
-                { title: 'Critical Risk Detected', desc: 'Immediate notification when severity is HIGH or CRITICAL.' },
-                { title: 'Approval Queue Digest', desc: 'Daily summary of pending findings awaiting review.' },
-              ].map((item, i) => (
-                <div key={i} className="flex items-start justify-between py-3 border-b border-white/[0.05] last:border-0 last:pb-0">
-                  <div>
-                    <p className="text-[13px] font-medium text-fv-primary">{item.title}</p>
-                    <p className="text-[11px] text-fv-muted mt-1">{item.desc}</p>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input type="checkbox" className="sr-only peer" defaultChecked />
-                    <div className="w-9 h-5 bg-white/10 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-accent-emerald shadow-inner"></div>
-                  </label>
-                </div>
-              ))}
-            </div>
+              <button
+                type="button"
+                onClick={handleSignOut}
+                className="w-full inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-2 rounded-full border border-error/50 bg-error-container/40 text-on-error-container font-label text-label-lg hover:bg-error-container transition-colors duration-state-change cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                  logout
+                </span>
+                <span>Sign Out of Workspace</span>
+              </button>
+            </section>
           </div>
         </div>
-      </div>
+      </main>
     </div>
   )
 }

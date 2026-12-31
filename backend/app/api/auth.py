@@ -12,6 +12,7 @@ from app.database.connection import get_db
 from app.core.config import settings
 from app.models.user import User
 from app.models.password_reset import PasswordResetToken
+from app.models.revoked_token import RevokedToken
 from app.schemas.auth import (
     UserRegister,
     UserLogin,
@@ -27,6 +28,7 @@ from app.core.security import (
     verify_password,
     create_access_token,
     decode_access_token,
+    get_current_user,
     security_scheme,
     validate_password_policy,
     generate_reset_token,
@@ -283,23 +285,37 @@ async def reset_password(data: ResetPasswordRequest, db: AsyncSession = Depends(
 @router.post("/logout", response_model=MessageResponse)
 async def logout(
     credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+    db: AsyncSession = Depends(get_db),
 ):
-    """Terminate the current user session."""
+    """Terminate the current user session and revoke the JWT server-side."""
     payload = decode_access_token(credentials.credentials)
     user_id = payload.get("sub")
+    jti = payload.get("jti")
+    exp = payload.get("exp")
+
+    if jti and user_id:
+        existing = await db.execute(
+            select(RevokedToken.id).where(RevokedToken.jti == jti)
+        )
+        if existing.scalar_one_or_none() is None:
+            expires_dt = (
+                datetime.fromtimestamp(exp, tz=timezone.utc)
+                if isinstance(exp, (int, float))
+                else None
+            )
+            db.add(RevokedToken(jti=jti, user_id=user_id, expires_at=expires_dt))
+            await db.commit()
+
     logger.info(f"User session terminated: {user_id}")
     return MessageResponse(message="Session successfully terminated.")
 
 
 @router.get("/me", response_model=UserResponse)
 async def get_current_user_profile(
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+    user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Get the current authenticated user's profile."""
-    payload = decode_access_token(credentials.credentials)
-    user_id = payload.get("sub")
-
     result = await db.execute(select(User).where(User.id == user_id))
     user = result.scalar_one_or_none()
 

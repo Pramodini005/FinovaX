@@ -15,7 +15,7 @@ export async function uploadDocument(file: File): Promise<DocumentResponse> {
   const formData = new FormData()
   formData.append('file', file)
   const res = await apiClient.post<DocumentResponse>('/api/documents/upload', formData, {
-    headers: { 'Content-Type': 'multipart/form-data' }
+    headers: { 'Content-Type': 'multipart/form-data' },
   })
   return res.data
 }

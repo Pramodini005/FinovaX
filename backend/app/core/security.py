@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import hashlib
 import secrets
 import re
+import uuid
 
 from jose import JWTError, jwt
 import bcrypt
@@ -36,13 +37,16 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 
 def create_access_token(user_id: str, email: str) -> str:
-    """Create a JWT access token with user ID and email claims."""
-    expire = datetime.now(timezone.utc) + timedelta(
+    """Create a JWT access token with user ID, email, issued-at, and unique JTI claims."""
+    now = datetime.now(timezone.utc)
+    expire = now + timedelta(
         minutes=settings.jwt_access_token_expire_minutes
     )
     payload = {
         "sub": user_id,
         "email": email,
+        "jti": str(uuid.uuid4()),
+        "iat": now,
         "exp": expire,
     }
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
@@ -62,16 +66,16 @@ def decode_access_token(token: str) -> dict:
         )
 
 
+from app.database.connection import get_db
+
+
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+    db: AsyncSession = Depends(get_db),
 ):
-    """FastAPI dependency that extracts and validates the current user from JWT.
-
-    NOTE: This dependency requires the db dependency to be injected properly
-    at the router level. See api/auth.py for usage.
-    """
+    """FastAPI dependency that validates JWT, token revocation, and active user status."""
     from app.models.user import User
-    from app.database.connection import get_db
+    from app.models.revoked_token import RevokedToken
 
     payload = decode_access_token(credentials.credentials)
     user_id = payload.get("sub")
@@ -80,6 +84,28 @@ async def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token payload",
         )
+
+    jti = payload.get("jti")
+    if jti:
+        revoked_res = await db.execute(
+            select(RevokedToken.id).where(RevokedToken.jti == jti)
+        )
+        if revoked_res.scalar_one_or_none() is not None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Session has been logged out. Please sign in again.",
+            )
+
+    user_res = await db.execute(
+        select(User.is_active).where(User.id == user_id)
+    )
+    row = user_res.first()
+    if row is None or not row[0]:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account is inactive or not found",
+        )
+
     return user_id
 
 

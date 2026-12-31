@@ -1,7 +1,7 @@
 import apiClient from './client'
 import type { ApprovalResponse, ApprovalActionRequest } from '@/types/api'
 
-export async function getPendingApprovals(): Promise<ApprovalResponse[]> {
+export async function getRawPendingApprovals(): Promise<ApprovalResponse[]> {
   const res = await apiClient.get<ApprovalResponse[]>('/api/approvals/pending')
   return res.data
 }

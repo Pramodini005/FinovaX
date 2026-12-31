@@ -1,238 +1,470 @@
-import { useState, useRef, useEffect } from 'react'
-import { useMutation } from '@tanstack/react-query'
-import { Send, Loader2, BookOpen, ChevronDown, ChevronUp, Shield, Cpu, User } from 'lucide-react'
-import { sendChatQuery } from '@/api/chat'
-import type { Citation } from '@/types/api'
-import { cn } from '@/utils/cn'
-import { extractApiError } from '@/utils/format'
+import { FormEvent, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { getConversationMessages, listConversations, sendChatQuery } from '@/api/chat'
+import { listDocuments } from '@/api/documents'
+import type { Citation, MessageItem } from '@/types/api'
+import { FinovaXAudio } from '@/utils/audio'
+import { extractApiError, formatDate } from '@/utils/format'
 
-function CitationBadge({ citation }: { citation: Citation }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <div className="mt-2">
-      <button
-        onClick={() => setOpen((o) => !o)}
-        className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-md bg-surface border border-white/[0.05] hover:border-accent-cyan/30 text-fv-secondary hover:text-fv-primary transition-colors"
-      >
-        <BookOpen className="w-3 h-3 text-accent-cyan" />
-        <span className="truncate max-w-[200px] sm:max-w-[300px]">[{citation.citation_id}] {citation.document_name}</span>
-        {open ? <ChevronUp className="w-3 h-3 ml-1" /> : <ChevronDown className="w-3 h-3 ml-1" />}
-      </button>
-      {open && (
-        <div className="mt-2 p-3 rounded-lg bg-base border border-white/[0.04] text-xs text-fv-muted space-y-1.5 relative overflow-hidden">
-          <div className="absolute left-0 top-0 bottom-0 w-0.5 bg-accent-cyan/30" />
-          <div className="flex flex-wrap gap-x-4 gap-y-1 mb-2 text-[10px] uppercase tracking-wider font-semibold text-fv-faint">
-            {citation.page_number != null && <span>Page {citation.page_number}</span>}
-            {citation.sheet_name && <span>Sheet: {citation.sheet_name}</span>}
-            <span>Relevance: {((1 - citation.retrieval_score) * 100).toFixed(1)}%</span>
-          </div>
-          <p className="text-fv-secondary italic leading-relaxed text-[13px] border-l border-white/[0.05] pl-3 py-1">
-            "{citation.passage_text}"
-          </p>
-        </div>
-      )}
-    </div>
-  )
-}
-
-interface ChatMessage {
-  id: string
-  role: 'user' | 'assistant'
-  content: string
-  citations?: Citation[]
-  agents?: string[]
-}
+const QUICK_PROMPTS = [
+  'Summarize key revenue and profitability metrics across my uploaded documents.',
+  'Identify liquidity, leverage ratios, or debt risks from the financial statements.',
+  'What compliance or variance items require management attention?',
+]
 
 export function ChatPage() {
-  const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [input, setInput] = useState('')
+  const queryClient = useQueryClient()
+  const [selectedDocId, setSelectedDocId] = useState<string>('all')
   const [conversationId, setConversationId] = useState<string | null>(null)
-  const bottomRef = useRef<HTMLDivElement>(null)
+  const [messages, setMessages] = useState<MessageItem[]>([])
+  const [activeCitation, setActiveCitation] = useState<Citation | null>(null)
+  const [inputText, setInputText] = useState('')
+  const [sending, setSending] = useState(false)
+  const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [showThreads, setShowThreads] = useState(false)
+
+  const { data: docsData } = useQuery({
+    queryKey: ['documents'],
+    queryFn: listDocuments,
+  })
+  const completedDocs = (docsData?.documents ?? []).filter((d) => d.status === 'completed')
+
+  const { data: convsData } = useQuery({
+    queryKey: ['chat-conversations'],
+    queryFn: listConversations,
+  })
+  const conversations = convsData?.conversations ?? []
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+    if (!conversationId && conversations.length > 0 && messages.length === 0) {
+      loadConversation(conversations[0].id)
+    }
+  }, [conversations.length])
 
-  const mutation = useMutation({
-    mutationFn: sendChatQuery,
-    onSuccess: (res) => {
-      setConversationId(res.conversation_id)
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: res.message_id,
-          role: 'assistant',
-          content: res.answer,
-          citations: res.citations,
-          agents: res.agents_involved,
-        },
-      ])
-    },
-    onError: (err) => {
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `err-${Date.now()}`,
-          role: 'assistant',
-          content: `System Error: ${extractApiError(err)}`,
-        },
-      ])
-    },
-  })
-
-  const handleSend = () => {
-    const q = input.trim()
-    if (!q || mutation.isPending) return
-    setInput('')
-    setMessages((prev) => [
-      ...prev,
-      { id: `user-${Date.now()}`, role: 'user', content: q },
-    ])
-    mutation.mutate({ query: q, conversation_id: conversationId })
-  }
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      handleSend()
+  async function loadConversation(id: string) {
+    FinovaXAudio.playClick()
+    setErrorMsg(null)
+    try {
+      const data = await getConversationMessages(id)
+      setConversationId(id)
+      setMessages(data.messages)
+      const lastWithCits = [...data.messages].reverse().find((m) => m.citations && m.citations.length > 0)
+      setActiveCitation(lastWithCits?.citations?.[0] ?? null)
+      setShowThreads(false)
+    } catch (err) {
+      setErrorMsg(extractApiError(err))
     }
   }
 
+  function handleNewThread() {
+    FinovaXAudio.playClick()
+    setConversationId(null)
+    setMessages([])
+    setActiveCitation(null)
+    setErrorMsg(null)
+  }
+
+  async function submitQuestion(text: string) {
+    const clean = text.trim()
+    if (!clean || sending) return
+    FinovaXAudio.playClick()
+    setErrorMsg(null)
+    setSending(true)
+
+    const optimisticUser: MessageItem = {
+      id: `temp-${Date.now()}`,
+      role: 'user',
+      content: clean,
+      citations: null,
+      agents_involved: null,
+      confidence: null,
+      created_at: new Date().toISOString(),
+    }
+    setMessages((prev) => [...prev, optimisticUser])
+    setInputText('')
+
+    try {
+      const res = await sendChatQuery({
+        query: clean,
+        conversation_id: conversationId,
+        document_ids: selectedDocId === 'all' ? undefined : [selectedDocId],
+      })
+      FinovaXAudio.playAiDone()
+      setConversationId(res.conversation_id)
+      const assistantMsg: MessageItem = {
+        id: res.message_id,
+        role: 'assistant',
+        content: res.answer,
+        citations: res.citations,
+        agents_involved: res.agents_involved,
+        confidence: null,
+        created_at: new Date().toISOString(),
+      }
+      setMessages((prev) => [...prev, assistantMsg])
+      if (res.citations && res.citations.length > 0) {
+        setActiveCitation(res.citations[0])
+      }
+      queryClient.invalidateQueries({ queryKey: ['chat-conversations'] })
+    } catch (err) {
+      FinovaXAudio.playError()
+      setErrorMsg(extractApiError(err))
+    } finally {
+      setSending(false)
+    }
+  }
+
+  function onSubmitForm(e: FormEvent) {
+    e.preventDefault()
+    submitQuestion(inputText)
+  }
+
   return (
-    <div className="flex flex-col h-[calc(100vh-4rem)] max-w-5xl mx-auto">
-      {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-4 lg:px-8 py-8 space-y-8 relative">
-        {messages.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-full text-center animate-fade-in">
-            <div className="w-16 h-16 rounded-2xl bg-surface border border-white/[0.05] flex items-center justify-center mb-6 shadow-[0_0_30px_rgba(76,201,240,0.1)]">
-              <Cpu className="w-8 h-8 text-accent-cyan" />
-            </div>
-            <h3 className="text-xl font-bold text-fv-primary tracking-tight">Intelligence Terminal</h3>
-            <p className="text-[13px] text-fv-muted mt-2 max-w-md leading-relaxed">
-              Query the secure knowledge base. The AI engine cross-references all ingested documents and provides strictly cited, evidence-grounded answers.
+    <div className="flex flex-col min-h-screen">
+      {/* Header */}
+      <header className="sticky top-0 z-20 bg-surface-container-lowest/95 backdrop-blur-sm border-b border-outline-variant/50 px-gutter-lg py-gutter-md">
+        <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center md:justify-between gap-gutter-md">
+          <div>
+            <h1 className="font-headline text-headline-lg text-on-surface">Grounded RAG Chat</h1>
+            <p className="font-body text-body-sm text-on-surface-variant">
+              Multi-agent financial reasoning anchored directly to your tenant-isolated filings.
             </p>
-            <div className="flex items-center justify-center gap-6 mt-8 p-4 rounded-xl bg-surface/50 border border-white/[0.03]">
-              <div className="flex flex-col items-center gap-1.5">
-                <Shield className="w-4 h-4 text-emerald-400" />
-                <span className="text-[10px] uppercase font-semibold tracking-wider text-fv-faint">Secure Enclave</span>
-              </div>
-              <div className="w-px h-8 bg-white/[0.05]" />
-              <div className="flex flex-col items-center gap-1.5">
-                <BookOpen className="w-4 h-4 text-accent-cyan" />
-                <span className="text-[10px] uppercase font-semibold tracking-wider text-fv-faint">Source Cited</span>
-              </div>
-            </div>
           </div>
-        ) : (
-          messages.map((msg, idx) => (
-            <div
-              key={msg.id}
-              className={cn('flex w-full', msg.role === 'user' ? 'justify-end' : 'justify-start', 'animate-fade-up')}
-              style={{ animationDelay: `${Math.min(idx * 50, 300)}ms` }}
+
+          <div className="flex flex-wrap items-center gap-gutter-sm">
+            <button
+              type="button"
+              onClick={() => {
+                FinovaXAudio.playClick()
+                setShowThreads((v) => !v)
+              }}
+              className="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-sm rounded border border-outline-variant bg-surface-container-lowest text-on-surface font-label text-label-lg hover:bg-surface-container-low cursor-pointer"
             >
-              <div className={cn(
-                'flex gap-4 max-w-[85%]',
-                msg.role === 'user' ? 'flex-row-reverse' : 'flex-row'
-              )}>
-                {/* Avatar */}
-                <div className="shrink-0 mt-1">
-                  {msg.role === 'user' ? (
-                    <div className="w-8 h-8 rounded-full bg-surface border border-white/10 flex items-center justify-center">
-                      <User className="w-4 h-4 text-fv-secondary" />
-                    </div>
-                  ) : (
-                    <div className="w-8 h-8 rounded-full bg-gradient-to-br from-emerald-400 to-cyan-500 shadow-emerald flex items-center justify-center">
-                      <Cpu className="w-4 h-4 text-[#04110D]" />
-                    </div>
-                  )}
-                </div>
-                
-                {/* Message Bubble */}
-                <div
-                  className={cn(
-                    'rounded-2xl px-5 py-4 text-[14px] leading-relaxed shadow-sm',
-                    msg.role === 'user'
-                      ? 'bg-surface border border-white/[0.05] text-fv-primary rounded-tr-sm'
-                      : 'bg-elevated border border-white/[0.08] text-fv-primary rounded-tl-sm'
-                  )}
-                >
-                  <p className="whitespace-pre-wrap">{msg.content}</p>
-                  
-                  {msg.citations && msg.citations.length > 0 && (
-                    <div className="mt-4 pt-3 border-t border-white/[0.05]">
-                      <p className="text-[10px] font-semibold uppercase tracking-widest text-fv-faint mb-2">Verified Sources</p>
-                      <div className="flex flex-col gap-1">
-                        {msg.citations.map((c) => (
-                          <CitationBadge key={c.citation_id} citation={c} />
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  
-                  {msg.agents && msg.agents.length > 0 && (
-                    <div className="mt-3 flex flex-wrap gap-1.5">
-                      {msg.agents.map(a => (
-                        <span key={a} className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-white/[0.03] text-fv-faint border border-white/[0.05]">
-                          Agent: {a}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              </div>
-            </div>
-          ))
-        )}
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                history
+              </span>
+              <span>Threads ({conversations.length})</span>
+            </button>
 
-        {mutation.isPending && (
-          <div className="flex justify-start animate-fade-in">
-             <div className="flex gap-4 max-w-[85%]">
-                <div className="shrink-0 mt-1">
-                  <div className="w-8 h-8 rounded-full bg-surface border border-white/10 flex items-center justify-center">
-                    <div className="w-4 h-4 rounded-full border-2 border-accent-emerald/30 border-t-accent-emerald animate-spin" />
-                  </div>
-                </div>
-                <div className="rounded-2xl rounded-tl-sm px-5 py-4 bg-elevated border border-white/[0.05] flex items-center gap-3 shadow-sm">
-                  <Loader2 className="w-4 h-4 animate-spin text-accent-cyan" />
-                  <span className="text-[13px] font-medium text-fv-muted">Synthesizing intelligence…</span>
-                </div>
-             </div>
+            <div>
+              <label htmlFor="corpus-scope" className="sr-only">
+                Select document corpus scope
+              </label>
+              <select
+                id="corpus-scope"
+                value={selectedDocId}
+                onChange={(e) => {
+                  FinovaXAudio.playClick()
+                  setSelectedDocId(e.target.value)
+                }}
+                className="rounded border border-outline-variant bg-surface-container-lowest text-on-surface font-label text-label-lg py-gutter-sm pl-gutter-md pr-8 focus:border-primary focus:ring-1 focus:ring-primary max-w-[240px]"
+              >
+                <option value="all">All Indexed Filings ({completedDocs.length})</option>
+                {completedDocs.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.original_filename}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleNewThread}
+              className="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm bg-primary text-on-primary rounded font-label text-label-lg shadow-sm hover:bg-secondary focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary transition-colors duration-state-change cursor-pointer"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                add_comment
+              </span>
+              <span>New Thread</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Collapsible Thread History Strip */}
+        {showThreads && (
+          <div className="max-w-7xl mx-auto mt-gutter-md pt-gutter-sm border-t border-outline-variant/40 flex flex-wrap gap-gutter-xs">
+            {conversations.length === 0 ? (
+              <span className="font-body text-body-sm text-on-surface-variant">No prior conversation threads yet.</span>
+            ) : (
+              conversations.map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => loadConversation(c.id)}
+                  className={`px-gutter-md py-1 rounded-full font-label text-label-sm border cursor-pointer transition-colors ${
+                    conversationId === c.id
+                      ? 'bg-primary text-on-primary border-primary'
+                      : 'bg-surface-container-low text-on-surface border-outline-variant/50 hover:bg-surface-container'
+                  }`}
+                >
+                  {c.title || `Thread ${c.id.slice(0, 6)}`}
+                </button>
+              ))
+            )}
           </div>
         )}
+      </header>
 
-        <div ref={bottomRef} className="h-4" />
-      </div>
+      {/* Main Split */}
+      <main className="flex-1 px-gutter-lg py-gutter-lg">
+        <div className="max-w-7xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-start">
+          {/* Left 8 Cols: Grounded Chat Stream */}
+          <section aria-label="Audit intelligence conversation" className="lg:col-span-8 flex flex-col gap-gutter-md min-w-0">
+            <div className="rounded-md bg-surface-container-lowest border border-outline-variant/40 p-gutter-md shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+                <div className="flex items-center gap-gutter-sm">
+                  <span className="inline-flex items-center gap-1.5 px-gutter-sm py-0.5 rounded-full bg-secondary-container text-on-secondary-container font-label text-label-sm">
+                    <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                      verified
+                    </span>
+                    <span>Zero-Hallucination Grounded RAG</span>
+                  </span>
+                  <span className="font-mono text-mono-sm text-on-surface-variant">
+                    {completedDocs.length} Docs Indexed
+                  </span>
+                </div>
+                {completedDocs.length === 0 && (
+                  <Link to="/documents" className="font-label text-label-sm text-accent hover:underline">
+                    Upload documents first →
+                  </Link>
+                )}
+              </div>
+            </div>
 
-      {/* Input Area */}
-      <div className="shrink-0 px-4 lg:px-8 pb-6 pt-2 bg-base z-10">
-        <div className="relative max-w-4xl mx-auto flex items-end gap-3 p-1.5 rounded-2xl bg-surface border border-white/[0.08] focus-within:border-accent-cyan/50 focus-within:shadow-[0_0_20px_rgba(76,201,240,0.1)] transition-all">
-          <textarea
-            value={input}
-            onChange={(e) => setInput(e.target.value)}
-            onKeyDown={handleKeyDown}
-            disabled={mutation.isPending}
-            placeholder="Query financial statements, analyze risk exposure, verify compliance…"
-            rows={1}
-            className="flex-1 resize-none px-4 py-3 bg-transparent text-fv-primary placeholder:text-fv-faint text-[14px] focus:outline-none disabled:opacity-50 min-h-[44px]"
-            style={{ maxHeight: '160px', overflowY: 'auto' }}
-          />
-          <button
-            onClick={handleSend}
-            disabled={mutation.isPending || !input.trim()}
-            className="flex items-center justify-center w-11 h-11 rounded-xl bg-gradient-to-br from-emerald-400 to-cyan-500 hover:opacity-90 disabled:opacity-30 disabled:grayscale transition-all shrink-0 mb-0.5 mr-0.5 shadow-md"
-            aria-label="Send query"
-          >
-            {mutation.isPending ? (
-              <Loader2 className="w-5 h-5 text-[#04110D] animate-spin" />
-            ) : (
-              <Send className="w-4 h-4 text-[#04110D] ml-1" />
+            {errorMsg && (
+              <div role="alert" className="rounded-md bg-error-container text-on-error-container border border-error/30 px-gutter-md py-gutter-sm font-body text-body-sm">
+                {errorMsg}
+              </div>
             )}
-          </button>
+
+            {/* Messages Thread */}
+            <div className="flex flex-col gap-gutter-md">
+              {messages.length === 0 ? (
+                <div className="rounded-md bg-surface-container-lowest border border-outline-variant/40 p-gutter-xl text-center flex flex-col items-center gap-gutter-sm">
+                  <span className="material-symbols-outlined text-[32px] text-primary" aria-hidden="true">
+                    forum
+                  </span>
+                  <h2 className="font-headline text-headline-md text-on-surface">Ask a Financial Question</h2>
+                  <p className="font-body text-body-md text-on-surface-variant max-w-md">
+                    Queries retrieve verified passages from your indexed filings and display source citations with retrieval confidence scores.
+                  </p>
+                </div>
+              ) : (
+                messages.map((msg) =>
+                  msg.role === 'user' ? (
+                    <article
+                      key={msg.id}
+                      className="self-end max-w-2xl rounded-md bg-primary text-on-primary p-gutter-md shadow-sm"
+                    >
+                      <div className="flex items-center justify-between gap-4 mb-1">
+                        <span className="font-label text-label-sm text-primary-container/85">Auditor Query</span>
+                        {msg.created_at && (
+                          <span className="font-mono text-[11px] text-primary-container/70">
+                            {formatDate(msg.created_at)}
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-body text-body-md whitespace-pre-wrap">{msg.content}</p>
+                    </article>
+                  ) : (
+                    <article
+                      key={msg.id}
+                      className="rounded-md bg-surface-container-lowest border border-outline-variant/40 p-gutter-lg shadow-sm flex flex-col gap-gutter-md"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-gutter-sm">
+                        <div className="flex items-center gap-gutter-sm">
+                          <span className="w-7 h-7 rounded bg-primary text-on-primary flex items-center justify-center font-headline text-label-sm">
+                            FX
+                          </span>
+                          <span className="font-label text-label-lg text-on-surface">FinovaX Audit Synthesizer</span>
+                        </div>
+                        <span className="px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container font-mono text-mono-sm">
+                          {msg.citations?.length ?? 0} Citation{msg.citations?.length === 1 ? '' : 's'}
+                        </span>
+                      </div>
+
+                      <div className="font-body text-body-md text-on-surface whitespace-pre-wrap leading-relaxed">
+                        {msg.content}
+                      </div>
+
+                      {msg.agents_involved && msg.agents_involved.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {msg.agents_involved.map((ag) => (
+                            <span
+                              key={ag}
+                              className="px-2 py-0.5 rounded bg-surface-container-low font-mono text-[11px] text-on-surface-variant"
+                            >
+                              {ag}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {msg.citations && msg.citations.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-gutter-sm pt-gutter-xs border-t border-outline-variant/30">
+                          {msg.citations.map((c, idx) => {
+                            const isSelected = activeCitation?.citation_id === c.citation_id && activeCitation?.chunk_id === c.chunk_id
+                            const loc = c.page_number
+                              ? `p.${c.page_number}`
+                              : c.sheet_name
+                                ? `${c.sheet_name}${c.row_range ? ` · ${c.row_range}` : ''}`
+                                : 'Passage'
+                            return (
+                              <button
+                                key={`${c.citation_id}-${idx}`}
+                                type="button"
+                                onClick={() => {
+                                  FinovaXAudio.playClick()
+                                  setActiveCitation(c)
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-gutter-md py-gutter-xs rounded-full font-mono text-mono-sm transition-colors duration-state-change cursor-pointer ${
+                                  isSelected
+                                    ? 'bg-primary-container text-on-primary-container ring-1 ring-primary'
+                                    : 'bg-surface-container text-on-surface-variant hover:bg-primary hover:text-on-primary'
+                                }`}
+                              >
+                                <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                                  fact_check
+                                </span>
+                                <span>
+                                  [{idx + 1}] {c.document_name} · {loc}
+                                </span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </article>
+                  )
+                )
+              )}
+
+              {sending && (
+                <div className="rounded-md bg-surface-container-lowest border border-outline-variant/40 p-gutter-md flex items-center gap-gutter-sm text-on-surface-variant">
+                  <span className="w-4 h-4 border-2 border-primary border-t-transparent rounded-full animate-spin" />
+                  <span className="font-body text-body-sm">Retrieving evidence and verifying groundedness…</span>
+                </div>
+              )}
+            </div>
+
+            {/* Suggested Prompts & Composer */}
+            <div className="rounded-md bg-surface-container-lowest border border-outline-variant/40 p-gutter-md shadow-sm flex flex-col gap-gutter-sm">
+              <div className="flex flex-wrap items-center gap-gutter-xs">
+                <span className="font-label text-label-sm text-on-surface-variant mr-1">Quick queries:</span>
+                {QUICK_PROMPTS.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    disabled={sending}
+                    onClick={() => submitQuestion(q)}
+                    className="px-gutter-sm py-0.5 rounded-full bg-surface-container-low border border-outline-variant/40 text-on-surface-variant hover:text-primary font-label text-label-sm cursor-pointer transition-colors duration-state-change"
+                  >
+                    {q.length > 42 ? `${q.slice(0, 42)}…` : q}
+                  </button>
+                ))}
+              </div>
+
+              <form onSubmit={onSubmitForm} className="flex items-end gap-gutter-sm">
+                <div className="flex-1">
+                  <label htmlFor="chat-input" className="sr-only">
+                    Ask a grounded audit question
+                  </label>
+                  <input
+                    id="chat-input"
+                    type="text"
+                    value={inputText}
+                    onChange={(e) => setInputText(e.target.value)}
+                    disabled={sending}
+                    placeholder="Ask about revenue, ratios, risks, or audit provenance..."
+                    className="w-full rounded border border-outline-variant bg-surface-container-lowest text-on-surface font-body text-body-md px-gutter-md py-gutter-sm focus:border-primary focus:ring-1 focus:ring-primary"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={sending || !inputText.trim()}
+                  className="inline-flex items-center justify-center gap-gutter-xs px-gutter-md py-gutter-sm bg-primary text-on-primary rounded font-label text-label-lg hover:bg-secondary disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary transition-colors duration-state-change cursor-pointer shrink-0"
+                >
+                  <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                    send
+                  </span>
+                  <span>{sending ? 'Sending…' : 'Ask'}</span>
+                </button>
+              </form>
+            </div>
+          </section>
+
+          {/* Right 4 Cols: Citation Provenance Panel */}
+          <aside
+            aria-label="Citation provenance inspector"
+            className="lg:col-span-4 rounded-md bg-surface-container-lowest border border-outline-variant/40 p-gutter-lg shadow-sm flex flex-col gap-gutter-md lg:sticky lg:top-24"
+          >
+            <div className="flex items-center justify-between gap-gutter-sm border-b border-outline-variant/30 pb-gutter-sm">
+              <div className="min-w-0">
+                <h2 className="font-headline text-headline-md text-on-surface truncate">Citation Provenance</h2>
+                <p className="font-body text-body-sm text-on-surface-variant">Verified source excerpt</p>
+              </div>
+              {activeCitation && (
+                <span className="px-gutter-sm py-0.5 rounded-full bg-success-container text-on-success-container font-mono text-mono-sm tabular-nums shrink-0">
+                  {Math.round(activeCitation.retrieval_score * 100)}% match
+                </span>
+              )}
+            </div>
+
+            {activeCitation ? (
+              <>
+                <div className="flex flex-col gap-gutter-xs min-w-0">
+                  <span className="font-label text-label-sm text-on-surface-variant">Source Document</span>
+                  <p className="font-label text-label-lg text-primary truncate" title={activeCitation.document_name}>
+                    {activeCitation.document_name}
+                  </p>
+                  <p className="font-mono text-mono-sm text-on-surface-variant">
+                    {activeCitation.page_number ? `Page ${activeCitation.page_number}` : ''}
+                    {activeCitation.sheet_name ? `${activeCitation.page_number ? ' · ' : ''}Sheet: ${activeCitation.sheet_name}` : ''}
+                    {activeCitation.row_range
+                      ? ` · ${/row/i.test(activeCitation.row_range) ? activeCitation.row_range : `Rows ${activeCitation.row_range}`}`
+                      : ''}
+                    {!activeCitation.page_number && !activeCitation.sheet_name && !activeCitation.row_range
+                      ? activeCitation.document_type.toUpperCase()
+                      : ''}
+                  </p>
+                </div>
+
+                <div className="p-gutter-md rounded bg-surface-container-low border border-outline-variant/40 max-h-72 overflow-y-auto">
+                  <span className="font-label text-label-sm text-on-surface-variant block mb-1">
+                    Extracted Passage
+                  </span>
+                  <p className="font-body text-body-sm text-on-surface whitespace-pre-wrap leading-relaxed">
+                    {activeCitation.passage_text}
+                  </p>
+                </div>
+
+                <div className="flex flex-col gap-gutter-xs">
+                  <span className="font-label text-label-sm text-on-surface-variant">Chunk ID</span>
+                  <code className="font-mono text-mono-sm text-on-surface-variant break-all">
+                    {activeCitation.chunk_id}
+                  </code>
+                </div>
+              </>
+            ) : (
+              <p className="font-body text-body-sm text-on-surface-variant py-gutter-md">
+                Click any citation chip inside an assistant response to inspect the exact retrieved passage, coordinates, and similarity score.
+              </p>
+            )}
+
+            <Link
+              to="/documents"
+              onClick={() => FinovaXAudio.playClick()}
+              className="inline-flex items-center justify-center gap-gutter-xs w-full px-gutter-md py-gutter-sm rounded bg-surface-container text-primary hover:bg-primary-container font-label text-label-lg transition-colors duration-state-change"
+            >
+              <span className="material-symbols-outlined text-title-md" aria-hidden="true">
+                folder_open
+              </span>
+              <span>Open in Document Vault</span>
+            </Link>
+          </aside>
         </div>
-        <p className="text-[11px] text-fv-faint mt-3 text-center uppercase tracking-widest font-semibold">
-          FINOVAX AI can make mistakes. Verify critical financial data.
-        </p>
-      </div>
+      </main>
     </div>
   )
 }

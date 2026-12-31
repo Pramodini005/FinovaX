@@ -154,7 +154,9 @@ async def api_action_approval(
                         db.add(WorkflowStep(workflow_id=workflow_id, step_name=step_name))
 
                 from app.models.report import Report
-                db.add(Report(workflow_id=workflow_id, status="completed"))
+                existing_rpt = await db.execute(select(Report).where(Report.workflow_id == workflow_id))
+                if not existing_rpt.scalar_one_or_none():
+                    db.add(Report(workflow_id=workflow_id, status="completed"))
                 await db.commit()
         except Exception as e:
             logger.error(f"Error resuming workflow {workflow_id}: {e}", exc_info=True)

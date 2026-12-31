@@ -1,5 +1,16 @@
 import apiClient from './client'
-import type { WorkflowStartRequest, WorkflowResponse, WorkflowPreviewResponse } from '@/types/api'
+import type {
+  WorkflowStartRequest,
+  WorkflowResponse,
+  WorkflowListItem,
+  WorkflowPreviewResponse,
+  PendingFindingApproval,
+} from '@/types/api'
+
+export async function listWorkflows(): Promise<WorkflowListItem[]> {
+  const res = await apiClient.get<WorkflowListItem[]>('/api/workflows/')
+  return res.data
+}
 
 export async function previewWorkflowData(
   documentIds: string[],
@@ -10,7 +21,9 @@ export async function previewWorkflowData(
   if (periodLabels && periodLabels.length > 0) {
     periodLabels.forEach((p) => params.append('period_labels', p))
   }
-  const res = await apiClient.get<WorkflowPreviewResponse>(`/api/workflows/preview?${params.toString()}`)
+  const res = await apiClient.get<WorkflowPreviewResponse>(
+    `/api/workflows/preview?${params.toString()}`
+  )
   return res.data
 }
 
@@ -24,11 +37,25 @@ export async function getWorkflow(id: string): Promise<WorkflowResponse> {
   return res.data
 }
 
-export async function getPendingApprovals(): Promise<any[]> {
-  const res = await apiClient.get<any[]>('/api/workflows/approvals')
+export async function resumeWorkflow(id: string): Promise<WorkflowResponse> {
+  const res = await apiClient.post<WorkflowResponse>(`/api/workflows/${id}/resume`)
   return res.data
 }
 
-export async function approveFinding(id: string, approved: boolean, feedback?: string): Promise<void> {
-  await apiClient.post(`/api/workflows/approvals/${id}`, { approved, feedback })
+export async function getPendingApprovals(): Promise<PendingFindingApproval[]> {
+  const res = await apiClient.get<PendingFindingApproval[]>('/api/workflows/approvals')
+  return res.data
+}
+
+export async function approveFinding(
+  findingId: string,
+  approved: boolean,
+  feedback?: string,
+  action?: 'APPROVED' | 'REJECTED' | 'NEEDS_REVISION'
+): Promise<{ status: string; action: string }> {
+  const res = await apiClient.post<{ status: string; action: string }>(
+    `/api/workflows/approvals/${findingId}`,
+    { approved, feedback, action }
+  )
+  return res.data
 }

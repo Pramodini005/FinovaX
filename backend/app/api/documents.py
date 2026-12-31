@@ -1,16 +1,18 @@
 """Document management API — upload, list, detail, delete, processing status."""
 
+import os
+import shutil
 import uuid
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
-from fastapi.security import HTTPAuthorizationCredentials
+from sqlalchemy import select, delete, func
 
 from app.database.connection import get_db
-from app.core.security import decode_access_token, security_scheme
+from app.core.security import get_current_user
 from app.models.document import Document, DocumentChunk, DocumentStatus
+from app.models.financial_data import FinancialDataRecord
 from app.schemas.documents import DocumentResponse, DocumentListResponse
 from app.ingestion.validators import (
     validate_file_extension, validate_file_size,
@@ -21,15 +23,10 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/documents", tags=["Documents"])
 
 
-def _get_user_id(credentials: HTTPAuthorizationCredentials) -> str:
-    payload = decode_access_token(credentials.credentials)
-    return payload["sub"]
-
-
 @router.post("/upload", response_model=DocumentResponse, status_code=status.HTTP_201_CREATED)
 async def upload_document(
     file: UploadFile = File(...),
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+    user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Upload a financial document for processing.
@@ -37,7 +34,6 @@ async def upload_document(
     Supported formats: PDF, DOCX, XLSX, CSV, TXT.
     The document will be parsed, chunked, embedded, and stored.
     """
-    user_id = _get_user_id(credentials)
 
     # Validate
     original_filename = sanitize_filename(file.filename or "unknown")
@@ -89,12 +85,10 @@ async def upload_document(
 
 @router.get("/", response_model=DocumentListResponse)
 async def list_documents(
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+    user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """List all documents uploaded by the current user."""
-    user_id = _get_user_id(credentials)
-
     result = await db.execute(
         select(Document)
         .where(Document.owner_id == user_id)
@@ -111,12 +105,10 @@ async def list_documents(
 @router.get("/{document_id}", response_model=DocumentResponse)
 async def get_document(
     document_id: str,
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+    user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Get details of a specific document."""
-    user_id = _get_user_id(credentials)
-
     result = await db.execute(
         select(Document).where(
             Document.id == document_id,
@@ -134,12 +126,10 @@ async def get_document(
 @router.delete("/{document_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_document(
     document_id: str,
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+    user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    """Delete a document and its associated chunks from ChromaDB and PostgreSQL."""
-    user_id = _get_user_id(credentials)
-
+    """Delete a document and its associated chunks, financial records, and stored file."""
     result = await db.execute(
         select(Document).where(
             Document.id == document_id,
@@ -151,6 +141,8 @@ async def delete_document(
     if not document:
         raise HTTPException(status_code=404, detail="Document not found")
 
+    file_path = document.file_path
+
     # Delete from ChromaDB
     try:
         from app.rag.vector_store import delete_document_chunks
@@ -158,8 +150,23 @@ async def delete_document(
     except Exception as e:
         logger.warning(f"Failed to delete ChromaDB chunks for {document_id}: {e}")
 
+    # Explicitly remove extracted financial data records (safe even if DB cascades are off)
+    await db.execute(
+        delete(FinancialDataRecord).where(FinancialDataRecord.document_id == document_id)
+    )
+
     # Delete from database (cascade deletes chunks)
     await db.delete(document)
     await db.commit()
+
+    # Remove uploaded file and its parent directory on disk
+    if file_path and os.path.exists(file_path):
+        try:
+            parent_dir = os.path.dirname(file_path)
+            os.remove(file_path)
+            if os.path.isdir(parent_dir) and not os.listdir(parent_dir):
+                shutil.rmtree(parent_dir, ignore_errors=True)
+        except Exception as e:
+            logger.warning(f"Failed to remove physical file for {document_id}: {e}")
 
 

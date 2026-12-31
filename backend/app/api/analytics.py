@@ -65,11 +65,15 @@ async def api_get_entities(
     user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Get list of distinct company/entity names with extracted financial data."""
+    """Get list of distinct company/entity names with extracted financial data for current user."""
     result = await db.execute(
         select(FinancialDataRecord.entity_name)
+        .join(Document, FinancialDataRecord.document_id == Document.id)
         .distinct()
-        .where(FinancialDataRecord.entity_name.isnot(None))
+        .where(
+            Document.owner_id == user_id,
+            FinancialDataRecord.entity_name.isnot(None),
+        )
         .order_by(FinancialDataRecord.entity_name.asc())
     )
     entities = [row[0] for row in result.all() if row[0] and row[0].strip()]
@@ -82,12 +86,16 @@ async def api_get_historical_analytics(
     user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_db)
 ):
-    """Get aggregated historical data for the overview page based on actual extracted data."""
+    """Get aggregated historical data for the overview page based on user's actual extracted data."""
     target_entity = entity_name
     if not target_entity:
         check_meridian = await db.execute(
             select(FinancialDataRecord.id)
-            .where(FinancialDataRecord.entity_name == "Meridian Technologies")
+            .join(Document, FinancialDataRecord.document_id == Document.id)
+            .where(
+                Document.owner_id == user_id,
+                FinancialDataRecord.entity_name == "Meridian Technologies",
+            )
             .limit(1)
         )
         if check_meridian.scalar():
@@ -95,14 +103,26 @@ async def api_get_historical_analytics(
         else:
             first_entity = await db.execute(
                 select(FinancialDataRecord.entity_name)
-                .where(FinancialDataRecord.entity_name.isnot(None))
+                .join(Document, FinancialDataRecord.document_id == Document.id)
+                .where(
+                    Document.owner_id == user_id,
+                    FinancialDataRecord.entity_name.isnot(None),
+                )
+                .order_by(FinancialDataRecord.created_at.desc())
                 .limit(1)
             )
-            target_entity = first_entity.scalar() or "Meridian Technologies"
+            target_entity = first_entity.scalar()
+
+    if not target_entity:
+        return []
 
     result = await db.execute(
         select(FinancialDataRecord)
-        .where(FinancialDataRecord.entity_name == target_entity)
+        .join(Document, FinancialDataRecord.document_id == Document.id)
+        .where(
+            Document.owner_id == user_id,
+            FinancialDataRecord.entity_name == target_entity,
+        )
         .order_by(FinancialDataRecord.period_label.asc())
     )
     records = result.scalars().all()
@@ -115,19 +135,27 @@ async def api_get_historical_analytics(
 
     output = []
     for period, data in periods.items():
-        rev = data.get("revenue", 0)
-        exp = data.get("operating_expenses", 0)
-        prof = data.get("net_income", 0)
-        assets = data.get("total_assets", 0)
-        liab = data.get("total_liabilities", 0)
-        equity = data.get("total_equity", 0)
-        debt = data.get("total_debt", 0)
-        gross = data.get("gross_profit", 0)
-        op_prof = data.get("operating_profit", 0)
-        cash = data.get("cash_and_equivalents", 0)
+        rev = data.get("revenue")
+        exp = data.get("operating_expenses")
+        prof = data.get("net_income")
+        assets = data.get("total_assets")
+        liab = data.get("total_liabilities")
+        equity = data.get("total_equity")
+        debt = data.get("total_debt")
+        gross = data.get("gross_profit")
+        op_prof = data.get("operating_profit")
+        cash = data.get("cash_and_equivalents")
 
-        profit_margin = round((prof / rev * 100), 1) if rev > 0 else 0
-        debt_to_equity = round((debt / equity), 2) if equity > 0 else 0
+        profit_margin = (
+            round((prof / rev * 100), 1)
+            if (rev is not None and rev > 0 and prof is not None)
+            else None
+        )
+        debt_to_equity = (
+            round((debt / equity), 2)
+            if (equity is not None and equity > 0 and debt is not None)
+            else None
+        )
 
         output.append({
             "period": period,
@@ -192,7 +220,8 @@ async def api_get_audit_evidence(
         entity_name=entity_name,
         period=period,
         metric=metric,
-        db=db
+        db=db,
+        user_id=user_id,
     )
 
 

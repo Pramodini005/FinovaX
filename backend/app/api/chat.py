@@ -6,10 +6,9 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
-from fastapi.security import HTTPAuthorizationCredentials
 
 from app.database.connection import get_db
-from app.core.security import decode_access_token, security_scheme
+from app.core.security import get_current_user
 from app.core.llm_service import generate_answer
 from app.models.conversation import Conversation, Message
 from app.models.document import Document
@@ -23,20 +22,18 @@ router = APIRouter(prefix="/api/chat", tags=["Chat"])
 @router.post("/query", response_model=ChatResponse)
 async def chat_query(
     request: ChatRequest,
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+    user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Process a conversational query with RAG retrieval.
 
-    1. Retrieve relevant evidence from ChromaDB
-    2. Generate a grounded answer using the LLM
+    1. Retrieve relevant evidence from ChromaDB (with follow-up context if applicable)
+    2. Generate a grounded answer using the LLM with conversation history
     3. Return answer with real citations
     """
-    payload = decode_access_token(credentials.credentials)
-    user_id = payload["sub"]
-
     # Get or create conversation
     conversation_id = request.conversation_id
+    prior_history: list[dict] = []
     if conversation_id:
         result = await db.execute(
             select(Conversation).where(
@@ -47,6 +44,16 @@ async def chat_query(
         conversation = result.scalar_one_or_none()
         if not conversation:
             raise HTTPException(status_code=404, detail="Conversation not found")
+        prior_res = await db.execute(
+            select(Message)
+            .where(Message.conversation_id == conversation.id)
+            .order_by(Message.created_at.asc())
+        )
+        prior_messages = prior_res.scalars().all()
+        prior_history = [
+            {"role": m.role, "content": m.content}
+            for m in prior_messages[-6:]
+        ]
     else:
         conversation = Conversation(
             id=str(uuid.uuid4()),
@@ -80,10 +87,23 @@ async def chat_query(
     db.add(user_message)
 
     # 1. Retrieve evidence — pass owner_id so ChromaDB is always filtered by tenant.
+    #    For short or pronoun-referential follow-up turns, enrich retrieval query with
+    #    the previous user question so entity/topic context isn't lost in vector search.
+    retrieval_query = request.query
+    if prior_history:
+        prior_user_msgs = [h["content"] for h in prior_history if h.get("role") == "user"]
+        q_lower = f" {request.query.lower()} "
+        needs_context = len(request.query.split()) <= 10 or any(
+            pron in q_lower
+            for pron in (" it ", " its ", " they ", " their ", " that ", " this ", " them ", " same ", " compare ")
+        )
+        if prior_user_msgs and needs_context:
+            retrieval_query = f"{prior_user_msgs[-1]} {request.query}"
+
     workflow_summary = []
     try:
         retrieval_result = retrieve_evidence(
-            query=request.query,
+            query=retrieval_query,
             owner_id=user_id,
             document_ids=document_ids,
         )
@@ -100,6 +120,7 @@ async def chat_query(
         answer = await generate_answer(
             query=request.query,
             evidence_context=evidence_context,
+            conversation_history=prior_history if prior_history else None,
         )
         workflow_summary.append("LLM generated grounded response")
     except Exception as e:
@@ -151,13 +172,10 @@ async def chat_query(
 
 @router.get("/conversations")
 async def list_conversations(
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+    user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """List all conversations for the current user."""
-    payload = decode_access_token(credentials.credentials)
-    user_id = payload["sub"]
-
     result = await db.execute(
         select(Conversation)
         .where(Conversation.user_id == user_id)
@@ -181,13 +199,10 @@ async def list_conversations(
 @router.get("/conversations/{conversation_id}/messages")
 async def get_conversation_messages(
     conversation_id: str,
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
+    user_id: str = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """Get all messages in a conversation."""
-    payload = decode_access_token(credentials.credentials)
-    user_id = payload["sub"]
-
     result = await db.execute(
         select(Conversation).where(
             Conversation.id == conversation_id,

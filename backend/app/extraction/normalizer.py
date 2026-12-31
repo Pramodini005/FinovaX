@@ -830,7 +830,7 @@ class FinancialDataNormalizer:
     ) -> list[ExtractionResult]:
         """Extract structured financial data from raw unstructured text using LLM."""
         import json
-        from app.core.llm_service import get_llm
+        from app.core.llm_service import get_llm, safe_ainvoke_structured
         from langchain_core.messages import HumanMessage, SystemMessage
         from app.extraction.field_mapper import CANONICAL_FIELDS
         
@@ -856,7 +856,7 @@ class FinancialDataNormalizer:
                 SystemMessage(content="You are a precise financial extraction assistant. Output strictly JSON."),
                 HumanMessage(content=prompt)
             ]
-            response = await asyncio.wait_for(llm.ainvoke(messages), timeout=20.0)
+            response = await safe_ainvoke_structured(llm, messages, timeout=20.0)
             content = response.content.strip()
             
             if content.startswith("```json"):

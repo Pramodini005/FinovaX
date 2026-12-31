@@ -2,10 +2,12 @@ import { Navigate, Outlet, useLocation } from 'react-router-dom'
 import { useAuthStore } from '@/store/authStore'
 
 export function ProtectedRoute() {
+  const token = useAuthStore((s) => s.token)
   const location = useLocation()
-  const isAuthenticated = useAuthStore((s) => s.isAuthenticated())
-  if (!isAuthenticated) {
-    return <Navigate to="/login" state={{ from: location }} replace />
+
+  if (!token) {
+    return <Navigate to="/login" state={{ from: location.pathname }} replace />
   }
+
   return <Outlet />
 }

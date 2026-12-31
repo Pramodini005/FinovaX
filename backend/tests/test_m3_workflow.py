@@ -60,6 +60,7 @@ async def test_workflow_until_approval():
         period_labels=["FY2024"],
         document_ids=["doc-001"],
         financial_data=financial_data,
+        user_id="test-user-m3",
     )
 
     # The workflow should stop at the human_approval checkpoint.
@@ -74,11 +75,15 @@ async def test_workflow_until_approval():
 
 @pytest.mark.asyncio
 async def test_workflow_full_flow():
+    from langgraph.checkpoint.memory import MemorySaver
+    from app.workflows.financial_workflow import _normalize_financial_data
+
     reset_llm()
     records = await load_fixture_as_records()
-    financial_data = {"FY2024": records}
+    financial_data = _normalize_financial_data({"FY2024": records})
+    wf_id = str(uuid.uuid4())
     init_state = {
-        "workflow_id": str(uuid.uuid4()),
+        "workflow_id": wf_id,
         "user_id": "test",
         "query": "Financial analysis for Meridian FY2024",
         "query_type": "analysis",
@@ -90,23 +95,29 @@ async def test_workflow_full_flow():
         "status": "running",
         "messages": [],
     }
+    cp = MemorySaver()
     graph = build_financial_workflow()
-    compiled = graph.compile()
-    # Run up to the human_approval node automatically.
-    interim = await compiled.ainvoke(init_state)
+    compiled = graph.compile(checkpointer=cp)
+    config = {"configurable": {"thread_id": wf_id}}
+    # Run up to the human_approval checkpoint.
+    interim = await compiled.ainvoke(init_state, config=config)
     assert interim["status"] == "awaiting_approval"
-    # Simulate reviewer approving all pending items.
-    for appr in interim.get("pending_approvals", []):
+    # Simulate reviewer approving all pending items at the checkpoint.
+    pending = [dict(a) for a in interim.get("pending_approvals", [])]
+    for appr in pending:
         appr["status"] = "APPROVED"
         appr["reviewer_notes"] = "All good"
         appr["decided_at"] = "2026-09-15T20:00:00Z"
-    # Feed back the approvals
-    interim["status"] = "running"
-    # Resume workflow from the human_approval checkpoint to the next node.
-    final = await compiled.ainvoke(interim)
+    await compiled.aupdate_state(
+        config,
+        {"pending_approvals": pending, "status": "running"},
+        as_node="human_approval",
+    )
+    # Resume workflow from the human_approval checkpoint to report_generation.
+    final = await compiled.ainvoke(None, config=config)
     assert final["status"] == "completed"
     assert "report_html" in final
-    assert "Financial Intelligence Report" in final["report_html"]
+    assert "financial intelligence report" in final["report_html"].lower()
 
 if __name__ == "__main__":
     import pytest

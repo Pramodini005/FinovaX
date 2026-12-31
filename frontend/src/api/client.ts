@@ -6,10 +6,9 @@ const API_BASE = import.meta.env.VITE_API_URL ?? ''
 export const apiClient = axios.create({
   baseURL: API_BASE,
   headers: { 'Content-Type': 'application/json' },
-  timeout: 600_000, // 10-minute default (document processing can take a while)
+  timeout: 600_000,
 })
 
-// Attach JWT on every request
 apiClient.interceptors.request.use((config) => {
   const token = useAuthStore.getState().token
   if (token) {
@@ -18,15 +17,15 @@ apiClient.interceptors.request.use((config) => {
   return config
 })
 
-// Handle 401 globally
 apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response?.status === 401) {
+    const status = error.response?.status
+    if (status === 401) {
       useAuthStore.getState().logout()
       const authPages = ['/login', '/register', '/forgot-password', '/reset-password']
-      const isOnAuthPage = authPages.some((p) => window.location.pathname.startsWith(p))
-      if (!isOnAuthPage) {
+      const path = window.location.pathname
+      if (path !== '/' && path !== '/home' && !authPages.some((p) => path.startsWith(p))) {
         window.location.href = '/login'
       }
     }

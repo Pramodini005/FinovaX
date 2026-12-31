@@ -3,12 +3,13 @@
 Evaluates evidence against policies to generate compliance findings.
 """
 
+import asyncio
 import logging
 from typing import List, Optional
 from pydantic import BaseModel, Field
 import uuid
 
-from app.core.llm_service import get_llm
+from app.core.llm_service import get_llm, safe_ainvoke_structured
 from app.workflows.state import AgentFinding
 
 logger = logging.getLogger(__name__)
@@ -193,7 +194,7 @@ Instructions:
             return agent_findings
 
         try:
-            response = await self.structured_llm.ainvoke(prompt)
+            response = await safe_ainvoke_structured(self.structured_llm, prompt, timeout=15.0)
             for f in response.findings:
                 if f.status == "INSUFFICIENT_EVIDENCE" and f.severity == "low":
                     continue

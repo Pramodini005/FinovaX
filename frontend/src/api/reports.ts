@@ -13,11 +13,29 @@ export async function getReportHtml(workflowId: string): Promise<string> {
   return res.data
 }
 
-export function getReportDownloadUrl(workflowId: string): string {
-  return `/api/reports/${workflowId}/download`
+export async function downloadReportHtmlBlob(
+  workflowId: string,
+  entityName?: string | null
+): Promise<void> {
+  const res = await apiClient.get(`/api/reports/${workflowId}/download`, {
+    responseType: 'blob',
+  })
+  const blob = new Blob([res.data], { type: 'text/html;charset=utf-8' })
+  const url = window.URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  const cleanName = (entityName || 'Report').replace(/[^a-zA-Z0-9_-]/g, '_')
+  a.download = `FinovaX_Report_${cleanName}_${workflowId.slice(0, 8)}.html`
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  window.URL.revokeObjectURL(url)
 }
 
-export async function downloadWorkflowPdf(workflowId: string, entityName?: string): Promise<void> {
+export async function downloadWorkflowPdf(
+  workflowId: string,
+  entityName?: string | null
+): Promise<void> {
   const res = await apiClient.get(`/api/reports/${workflowId}/pdf`, {
     responseType: 'blob',
   })
@@ -32,4 +50,3 @@ export async function downloadWorkflowPdf(workflowId: string, entityName?: strin
   document.body.removeChild(a)
   window.URL.revokeObjectURL(url)
 }
-

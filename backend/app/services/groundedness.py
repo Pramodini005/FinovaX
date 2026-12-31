@@ -3,11 +3,12 @@
 Compares generated findings against retrieved evidence.
 """
 
+import asyncio
 import logging
 from typing import List
 from pydantic import BaseModel, Field
 
-from app.core.llm_service import get_llm
+from app.core.llm_service import get_llm, safe_ainvoke_structured
 from app.workflows.state import AgentFinding
 
 logger = logging.getLogger(__name__)
@@ -27,31 +28,29 @@ class GroundednessService:
         self.structured_llm = self.llm.with_structured_output(GroundednessEvaluation)
 
     async def verify_findings(self, findings: List[AgentFinding]) -> List[AgentFinding]:
-        """Verify a list of findings against their attached evidence."""
+        """Verify a list of findings against their attached evidence concurrently."""
         logger.info(f"Groundedness Service verifying {len(findings)} findings")
-        
-        verified_findings = []
-        for f in findings:
+
+        async def _check_one(f: AgentFinding) -> AgentFinding:
             vf = dict(f)
-            # Only verify text-based findings that rely on evidence.
-            # Purely mathematical ratios might not need this if they are calculated deterministically.
-            # But risk and compliance claims do.
             if f.get("finding_type") in ("risk", "compliance"):
-                eval_result = await self._verify_single(f["claim_text"], f.get("supporting_evidence", []))
+                eval_result = await self._verify_single(
+                    f["claim_text"], f.get("supporting_evidence", [])
+                )
                 vf["groundedness_status"] = eval_result.status
                 vf["groundedness_reasoning"] = eval_result.reasoning
-                
-                # If unsupported, we might want to flag for human review
                 if eval_result.status == "UNSUPPORTED":
                     vf["requires_human_review"] = True
                     vf["review_reason"] = "Groundedness check failed (UNSUPPORTED claim)."
             else:
                 vf["groundedness_status"] = "NOT_APPLICABLE"
                 vf["groundedness_reasoning"] = "Deterministic calculation."
-                
-            verified_findings.append(vf)
-            
-        return verified_findings
+            return vf
+
+        if not findings:
+            return []
+
+        return list(await asyncio.gather(*(_check_one(f) for f in findings)))
 
     async def _verify_single(self, claim: str, evidence: List[dict]) -> GroundednessEvaluation:
         """Verify a single claim."""
@@ -79,7 +78,7 @@ Instructions:
 4. If the evidence contradicts the claim or does not contain the information needed to support it, status is UNSUPPORTED.
 """
         try:
-            return await self.structured_llm.ainvoke(prompt)
+            return await safe_ainvoke_structured(self.structured_llm, prompt, timeout=15.0)
         except Exception as e:
             logger.error(f"Groundedness verification failed: {e}")
             return GroundednessEvaluation(

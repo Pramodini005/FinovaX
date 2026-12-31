@@ -294,16 +294,12 @@ async def test_05_chat_endpoint_blocks_cross_tenant_document_ids():
         document_ids=["doc_not_mine_123"],
     )
 
-    mock_credentials = MagicMock()
-    mock_credentials.credentials = "valid_test_token"
-
-    with patch("app.api.chat.decode_access_token", return_value={"sub": "legitimate_user_id"}):
-        with pytest.raises(HTTPException) as exc_info:
-            await chat_query(
-                request=req,
-                credentials=mock_credentials,
-                db=mock_db,
-            )
+    with pytest.raises(HTTPException) as exc_info:
+        await chat_query(
+            request=req,
+            user_id="legitimate_user_id",
+            db=mock_db,
+        )
 
     assert exc_info.value.status_code == 400
     assert "not owned by you" in exc_info.value.detail

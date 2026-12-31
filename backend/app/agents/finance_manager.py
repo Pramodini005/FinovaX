@@ -3,11 +3,12 @@
 Responsible for routing and planning the workflow.
 """
 
+import asyncio
 import logging
 from typing import List, Optional
 from pydantic import BaseModel, Field
 
-from app.core.llm_service import get_llm
+from app.core.llm_service import get_llm, safe_ainvoke_structured
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +57,7 @@ Instructions:
 """
 
         try:
-            plan = await self.structured_llm.ainvoke(prompt)
+            plan = await safe_ainvoke_structured(self.structured_llm, prompt, timeout=15.0)
             # Ensure at least one agent is assigned if it's a financial query
             if not plan.assigned_agents and plan.query_type != 'general':
                 plan.assigned_agents = ['financial_analysis']

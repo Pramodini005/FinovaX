@@ -245,7 +245,11 @@ class FinancialRatioCalculator:
 
     def interest_coverage(self, data: dict) -> RatioResult:
         """Operating Profit (EBIT) / Interest Expense"""
-        ebit = data.get("operating_profit") or data.get("ebit")
+        ebit = (
+            data["operating_profit"]
+            if data.get("operating_profit") is not None
+            else data.get("ebit")
+        )
         interest = data.get("interest_expense")
 
         missing = []

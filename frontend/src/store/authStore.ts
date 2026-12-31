@@ -6,6 +6,7 @@ interface AuthState {
   token: string | null
   user: UserResponse | null
   setAuth: (token: string, user: UserResponse) => void
+  setUser: (user: UserResponse) => void
   logout: () => void
   isAuthenticated: () => boolean
 }
@@ -16,12 +17,12 @@ export const useAuthStore = create<AuthState>()(
       token: null,
       user: null,
       setAuth: (token, user) => set({ token, user }),
+      setUser: (user) => set({ user }),
       logout: () => set({ token: null, user: null }),
-      isAuthenticated: () => !!get().token,
+      isAuthenticated: () => Boolean(get().token),
     }),
     {
       name: 'finnovax-auth',
-      // Only persist token and user — not methods
       partialize: (state) => ({ token: state.token, user: state.user }),
     }
   )

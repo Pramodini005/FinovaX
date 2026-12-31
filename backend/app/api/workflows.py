@@ -8,7 +8,7 @@ from typing import List, Dict, Any, Optional
 from fastapi.encoders import jsonable_encoder
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func
 from pydantic import BaseModel
 
 from app.database.connection import get_db
@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api/workflows", tags=["Workflows"])
 
 def normalize_entity_name(name: Optional[str]) -> str:
     """Normalize entity names to a common base for compatibility checks."""
-    if not name:
+    if not name or not isinstance(name, str):
         return ""
     s = name.lower()
     # Replace non-alphanumeric with space
@@ -39,6 +39,21 @@ def normalize_entity_name(name: Optional[str]) -> str:
         s = re.sub(suf, " ", s)
     s = re.sub(r"\s+", " ", s).strip()
     return s
+
+
+def _score_doc_entity_quality(doc: Any, record_count: int = 0) -> float:
+    """Score how trustworthy a document's extracted entity_name is."""
+    name = getattr(doc, "entity_name", None)
+    if not isinstance(name, str) or not name or name in ("Unknown Entity", ""):
+        return 0.0
+    orig = getattr(doc, "original_filename", None)
+    if isinstance(orig, str) and orig:
+        filename_base = orig.rsplit(".", 1)[0].replace("_", " ").replace("-", " ")
+        if normalize_entity_name(name) == normalize_entity_name(filename_base):
+            return 0.5
+    word_count = len(name.split())
+    conciseness_bonus = max(0.0, (5 - word_count) * 0.1)
+    return 1.0 + conciseness_bonus + record_count * 0.01
 
 
 class WorkflowStartRequest(BaseModel):
@@ -83,11 +98,72 @@ class WorkflowResponse(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class WorkflowListItem(BaseModel):
+    id: str
+    status: str
+    query: str
+    entity_name: str | None = None
+    period_labels: List[str] = []
+    steps_completed: List[str] = []
+    findings_count: int = 0
+    created_at: str | None = None
+
+
 class WorkflowPreviewResponse(BaseModel):
     entity_name: str
     periods: Dict[str, Any]
     ready: bool
     hint_financial_docs: Optional[List[str]] = None
+
+
+@router.get("/", response_model=List[WorkflowListItem])
+async def api_list_workflows(
+    user_id: str = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db)
+):
+    """List workflows owned by the current user, ordered most recent first."""
+    from app.models.finding import Finding
+    from sqlalchemy import func
+
+    wf_res = await db.execute(
+        select(Workflow)
+        .where(Workflow.user_id == user_id)
+        .order_by(Workflow.created_at.desc())
+        .limit(50)
+    )
+    workflows = wf_res.scalars().all()
+    if not workflows:
+        return []
+
+    wf_ids = [w.id for w in workflows]
+    steps_res = await db.execute(
+        select(WorkflowStep).where(WorkflowStep.workflow_id.in_(wf_ids))
+    )
+    steps_by_wf: Dict[str, List[str]] = {}
+    for st in steps_res.scalars().all():
+        steps_by_wf.setdefault(st.workflow_id, []).append(st.step_name)
+
+    findings_counts_res = await db.execute(
+        select(Finding.workflow_id, func.count(Finding.id))
+        .where(Finding.workflow_id.in_(wf_ids))
+        .group_by(Finding.workflow_id)
+    )
+    findings_count_map = {row[0]: int(row[1]) for row in findings_counts_res.all()}
+
+    items: List[WorkflowListItem] = []
+    for w in workflows:
+        state = w.state_data or {}
+        items.append(WorkflowListItem(
+            id=w.id,
+            status=w.status,
+            query=w.query,
+            entity_name=state.get("entity_name"),
+            period_labels=list(state.get("period_labels") or []),
+            steps_completed=steps_by_wf.get(w.id, list(state.get("steps_completed") or [])),
+            findings_count=findings_count_map.get(w.id, 0),
+            created_at=w.created_at.isoformat() if w.created_at else None,
+        ))
+    return items
 
 
 @router.get("/preview", response_model=WorkflowPreviewResponse)
@@ -126,34 +202,16 @@ async def api_preview_workflow(
                 detail=f"Unauthorized access to document: {doc.id}"
             )
 
-    # 2. Determine canonical entity from selected documents
-    #    Strategy: prefer the entity name from the document with the MOST financial records,
-    #    since documents with many extracted fields are more likely to be the primary
-    #    financial statement (not an operational CSV with a filename-derived entity label).
-    doc_record_counts: Dict[str, int] = {}
-    for doc in documents:
-        cnt_res = await db.execute(
-            select(FinancialDataRecord.id)
-            .where(FinancialDataRecord.document_id == doc.id)
-        )
-        doc_record_counts[doc.id] = len(cnt_res.scalars().all())
+    # 2. Determine canonical entity from selected documents using a single batched count query
+    cnt_res = await db.execute(
+        select(FinancialDataRecord.document_id, func.count(FinancialDataRecord.id))
+        .where(FinancialDataRecord.document_id.in_(doc_ids))
+        .group_by(FinancialDataRecord.document_id)
+    )
+    doc_record_counts: Dict[str, int] = {row[0]: row[1] for row in cnt_res.all()}
 
-    # Sort documents: most records first, then by whether entity looks like a real name
     def _entity_quality(doc) -> float:
-        """Score how trustworthy this document's entity_name is."""
-        name = doc.entity_name or ""
-        if not name or name in ("Unknown Entity", ""):
-            return 0.0
-        # Low quality if entity name matches filename pattern (e.g. 'Tcs Qu Terly Service Lines')
-        filename_base = doc.original_filename.rsplit(".", 1)[0].replace("_", " ").replace("-", " ")
-        norm_name = normalize_entity_name(name)
-        norm_file = normalize_entity_name(filename_base)
-        if norm_name == norm_file:
-            return 0.5  # likely filename-derived, low trust
-        # Bonus: name has fewer than 4 words (real company names tend to be concise)
-        word_count = len(name.split())
-        conciseness_bonus = max(0.0, (5 - word_count) * 0.1)
-        return 1.0 + conciseness_bonus + doc_record_counts.get(doc.id, 0) * 0.01
+        return _score_doc_entity_quality(doc, doc_record_counts.get(doc.id, 0))
 
     ranked_docs = sorted(documents, key=_entity_quality, reverse=True)
     valid_entities = [
@@ -300,27 +358,16 @@ async def api_start_workflow(
                 detail=f"Unauthorized access to document {doc.id}"
             )
 
-    # 4. Read entity_name from selected Document records, weighted by record count
-    #    Prefer the document with the most financial records (most authoritative source).
-    wf_doc_record_counts: Dict[str, int] = {}
-    for doc in documents:
-        cnt_res = await db.execute(
-            select(FinancialDataRecord.id)
-            .where(FinancialDataRecord.document_id == doc.id)
-        )
-        wf_doc_record_counts[doc.id] = len(cnt_res.scalars().all())
+    # 4. Read entity_name from selected Document records, weighted by record count (single batched query)
+    cnt_res = await db.execute(
+        select(FinancialDataRecord.document_id, func.count(FinancialDataRecord.id))
+        .where(FinancialDataRecord.document_id.in_(request.document_ids))
+        .group_by(FinancialDataRecord.document_id)
+    )
+    wf_doc_record_counts: Dict[str, int] = {row[0]: row[1] for row in cnt_res.all()}
 
     def _wf_entity_quality(doc) -> float:
-        name = doc.entity_name or ""
-        if not name or name in ("Unknown Entity", ""):
-            return 0.0
-        filename_base = doc.original_filename.rsplit(".", 1)[0].replace("_", " ").replace("-", " ")
-        norm_name = normalize_entity_name(name)
-        norm_file = normalize_entity_name(filename_base)
-        if norm_name == norm_file:
-            return 0.5
-        word_count = len(name.split())
-        return 1.0 + max(0.0, (5 - word_count) * 0.1) + wf_doc_record_counts.get(doc.id, 0) * 0.01
+        return _score_doc_entity_quality(doc, wf_doc_record_counts.get(doc.id, 0))
 
     ranked_wf_docs = sorted(documents, key=_wf_entity_quality, reverse=True)
     high_trust_entities = [
@@ -351,17 +398,31 @@ async def api_start_workflow(
     normalized_doc_entities = {normalize_entity_name(e) for e in all_doc_entities if normalize_entity_name(e)}
 
     # 2. FIX FINANCIAL DATA QUERY:
-    # Query FinancialDataRecord by document_id and period_label (do NOT filter by request.entity_name)
-    financial_data = {}
-    for period in request.period_labels:
-        records_result = await db.execute(
-            select(FinancialDataRecord).where(
-                FinancialDataRecord.document_id.in_(request.document_ids),
-                FinancialDataRecord.period_label == period
-            )
+    # Query FinancialDataRecord in one batched query across all requested periods
+    records_result = await db.execute(
+        select(FinancialDataRecord).where(
+            FinancialDataRecord.document_id.in_(request.document_ids),
+            FinancialDataRecord.period_label.in_(request.period_labels),
         )
-        records = records_result.scalars().all()
-        financial_data[period] = list(records)
+    )
+    all_records = records_result.scalars().all()
+    financial_data: Dict[str, List[dict]] = {period: [] for period in request.period_labels}
+    for r in all_records:
+        financial_data.setdefault(r.period_label, []).append(
+            {
+                "document_id": str(r.document_id),
+                "entity_name": r.entity_name,
+                "period_label": r.period_label,
+                "field_name": r.field_name,
+                "value": float(r.value) if r.value is not None else None,
+                "unit": r.unit,
+                "extraction_method": r.extraction_method,
+                "confidence": float(r.confidence or 1.0),
+                "source_page": r.source_page,
+                "source_sheet": r.source_sheet,
+                "source_row": r.source_row,
+            }
+        )
 
     # 3. ADD EMPTY-DATA VALIDATION:
     total_records = sum(len(records) for records in financial_data.values())
@@ -461,8 +522,9 @@ async def api_start_workflow(
 
 
 class ApprovalActionPayload(BaseModel):
-    approved: bool
+    approved: Optional[bool] = None
     feedback: Optional[str] = None
+    action: Optional[str] = None
 
 
 @router.get("/approvals")
@@ -476,7 +538,7 @@ async def list_pending_approvals(
     
     # Query findings that require human review or have a PENDING approval
     stmt = (
-        select(Finding)
+        select(Finding, Approval, Workflow)
         .join(Workflow, Finding.workflow_id == Workflow.id)
         .outerjoin(Approval, Finding.id == Approval.finding_id)
         .where(
@@ -488,10 +550,10 @@ async def list_pending_approvals(
         )
     )
     result = await db.execute(stmt)
-    findings = result.scalars().all()
+    rows = result.all()
     
     response = []
-    for f in findings:
+    for f, a, wf in rows:
         title = (f.details or {}).get("title") if isinstance(f.details, dict) else None
         if not title:
             title = f"{f.agent_name.replace('_', ' ').title()} - {f.finding_type.title()} Finding"
@@ -499,14 +561,18 @@ async def list_pending_approvals(
         citations = []
         if isinstance(f.supporting_evidence, list):
             for e in f.supporting_evidence:
-                if isinstance(e, dict) and "source" in e:
-                    citations.append(str(e["source"]))
+                if isinstance(e, dict) and ("source" in e or "document_name" in e):
+                    citations.append(str(e.get("source") or e.get("document_name")))
                 elif isinstance(e, str):
                     citations.append(e)
-                    
+
+        state = wf.state_data or {}
         response.append({
             "id": f.id,
+            "approval_id": a.id if a else None,
             "workflow_id": f.workflow_id,
+            "entity_name": state.get("entity_name"),
+            "agent_name": f.agent_name,
             "title": title,
             "description": f.claim_text,
             "severity": f.severity.upper() if f.severity else "MEDIUM",
@@ -548,7 +614,12 @@ async def action_pending_approval(
             detail=f"Approval has already been decided with status: {approval.status}"
         )
 
-    action_str = "APPROVED" if payload.approved else "REJECTED"
+    if payload.action in ("APPROVED", "REJECTED", "NEEDS_REVISION"):
+        action_str = payload.action
+    elif payload.approved is not None:
+        action_str = "APPROVED" if payload.approved else "REJECTED"
+    else:
+        raise HTTPException(status_code=400, detail="Either 'approved' or 'action' must be provided")
     now_utc = datetime.now(timezone.utc)
     workflow_id = finding.workflow_id
     
@@ -627,7 +698,9 @@ async def action_pending_approval(
                         db.add(WorkflowStep(workflow_id=workflow_id, step_name=step_name))
 
                 from app.models.report import Report
-                db.add(Report(workflow_id=workflow_id, status="completed"))
+                existing_rpt = await db.execute(select(Report).where(Report.workflow_id == workflow_id))
+                if not existing_rpt.scalar_one_or_none():
+                    db.add(Report(workflow_id=workflow_id, status="completed"))
                 await db.commit()
         except Exception as e:
             logger.error(f"Error resuming workflow {workflow_id}: {e}", exc_info=True)
@@ -656,19 +729,33 @@ async def api_get_workflow(
     # Load findings from DB
     findings_result = await db.execute(select(Finding).where(Finding.workflow_id == workflow_id))
     db_findings = findings_result.scalars().all()
-    findings_out = [
-        FindingOut(
-            id=f.id,
-            title=f.claim_text[:80] if f.claim_text else f.finding_type,
-            description=(
-                f.details.get("interpretation") if isinstance(f.details, dict) and f.details.get("interpretation")
-                else f.claim_text or ""
-            ),
-            severity=f.severity or "low",
-            citations=[],
+    findings_out = []
+    for f in db_findings:
+        cites: List[str] = []
+        if isinstance(f.supporting_evidence, list):
+            for e in f.supporting_evidence:
+                if isinstance(e, dict):
+                    src = e.get("source") or e.get("document_name")
+                    if src:
+                        cites.append(str(src))
+                elif isinstance(e, str):
+                    cites.append(e)
+        findings_out.append(
+            FindingOut(
+                id=f.id,
+                title=(
+                    (f.details or {}).get("title")
+                    if isinstance(f.details, dict) and (f.details or {}).get("title")
+                    else (f.claim_text[:80] if f.claim_text else f.finding_type)
+                ),
+                description=(
+                    f.details.get("interpretation") if isinstance(f.details, dict) and f.details.get("interpretation")
+                    else f.claim_text or ""
+                ),
+                severity=f.severity or "low",
+                citations=cites,
+            )
         )
-        for f in db_findings
-    ]
 
     # Load documents linked to the workflow via state_data
     state = workflow.state_data or {}
@@ -735,6 +822,8 @@ async def api_resume_workflow(
     db: AsyncSession = Depends(get_db)
 ):
     """Resume an awaiting_approval workflow through its persistent checkpoint."""
+    from app.models.approval import Approval
+    from app.models.finding import Finding
     from app.workflows.financial_workflow import resume_workflow
     from sqlalchemy.orm.attributes import flag_modified
 
@@ -804,7 +893,9 @@ async def api_resume_workflow(
                 db.add(WorkflowStep(workflow_id=workflow_id, step_name=step_name))
 
         from app.models.report import Report
-        db.add(Report(workflow_id=workflow_id, status="completed"))
+        existing_rpt = await db.execute(select(Report).where(Report.workflow_id == workflow_id))
+        if not existing_rpt.scalar_one_or_none():
+            db.add(Report(workflow_id=workflow_id, status="completed"))
         await db.commit()
     except Exception as e:
         logger.error(f"Error resuming workflow {workflow_id}: {e}", exc_info=True)

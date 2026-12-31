@@ -79,13 +79,21 @@ def _generate_gemini_embeddings(texts: list[str], dimensions: int = 384) -> list
 
 
 def get_embedding_model() -> "SentenceTransformer":
-    """Get or lazily load the sentence-transformer embedding model."""
+    """Get or lazily load the sentence-transformer embedding model.
+
+    Tries loading strictly from local HuggingFace cache first to prevent slow
+    network retry stalls in offline or restricted environments, then falls back
+    to standard download if not cached.
+    """
     global _model
     if _model is None:
         from sentence_transformers import SentenceTransformer
 
         logger.info(f"Loading embedding model: {settings.embedding_model}")
-        _model = SentenceTransformer(settings.embedding_model)
+        try:
+            _model = SentenceTransformer(settings.embedding_model, local_files_only=True)
+        except Exception:
+            _model = SentenceTransformer(settings.embedding_model)
         logger.info("Embedding model loaded successfully.")
     return _model
 

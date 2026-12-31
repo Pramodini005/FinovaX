@@ -1,1457 +1,632 @@
-import { useState, useEffect } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import {
-  AreaChart, Area, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer,
-  BarChart, Bar, Legend, ComposedChart, Line, RadarChart, PolarGrid,
-  PolarAngleAxis, Radar, ReferenceLine
+  Bar,
+  CartesianGrid,
+  ComposedChart,
+  Line,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
 } from 'recharts'
 import {
-  TrendingUp, Building2, AlertTriangle, ShieldCheck,
-  DollarSign, Activity, BarChart3, Layers, PlusCircle,
-  FileDown, ArrowRightLeft, X, Loader2, Target, Zap
-} from 'lucide-react'
-import {
-  getHistoricalAnalytics, getAnalytics, getEntities, downloadExecutivePdf,
-  type HistoricalPeriodData
+  downloadExecutivePdf,
+  getAuditEvidence,
+  getEntities,
+  getHistoricalAnalytics,
+  type AuditEvidenceResponse,
+  type HistoricalPeriodData,
 } from '@/api/analytics'
-import { AuditEvidenceModal, type AuditTarget } from '@/components/analytics/AuditEvidenceModal'
-import { cn } from '@/utils/cn'
+import { AuditEvidenceModal } from '@/components/analytics/AuditEvidenceModal'
+import { FinovaXAudio } from '@/utils/audio'
+import { extractApiError, formatCurrencyCompact } from '@/utils/format'
 
-function formatCurrency(val: number): string {
-  if (val === undefined || val === null || isNaN(val)) return '-'
-  const abs = Math.abs(val)
-  const sign = val < 0 ? '-' : ''
-  if (abs >= 1_000_000_000_000) {
-    return `${sign}$${(abs / 1_000_000_000_000).toFixed(1)}T`
+type ChartTab = 'revenue' | 'profit' | 'margin'
+
+function computeDelta(
+  curr: number | null | undefined,
+  prev: number | null | undefined,
+  suffix = ''
+): string | null {
+  if (
+    curr === null ||
+    curr === undefined ||
+    prev === null ||
+    prev === undefined ||
+    prev === 0 ||
+    !Number.isFinite(curr) ||
+    !Number.isFinite(prev)
+  ) {
+    return null
   }
-  if (abs >= 1_000_000_000) {
-    return `${sign}$${(abs / 1_000_000_000).toFixed(1)}B`
-  }
-  if (abs >= 1_000_000) {
-    return `${sign}$${(abs / 1_000_000).toFixed(1)}M`
-  }
-  if (abs >= 1_000) {
-    return `${sign}$${(abs / 1_000).toFixed(1)}K`
-  }
-  return `${sign}$${abs.toLocaleString()}`
+  const pct = ((curr - prev) / Math.abs(prev)) * 100
+  const sign = pct >= 0 ? '+' : ''
+  return `${sign}${pct.toFixed(1)}%${suffix}`
 }
 
 export function OverviewPage() {
-  const [selectedEntity, setSelectedEntity] = useState<string>('Meridian Technologies')
-  const [compareMode, setCompareMode] = useState<boolean>(false)
-  const [compareEntity, setCompareEntity] = useState<string>('Apex Global Systems')
-  const [downloadingPdf, setDownloadingPdf] = useState<boolean>(false)
-  const [auditTarget, setAuditTarget] = useState<AuditTarget | null>(null)
+  const [selectedEntity, setSelectedEntity] = useState<string>('')
+  const [selectedPeriod, setSelectedPeriod] = useState<string>('ALL')
+  const [chartTab, setChartTab] = useState<ChartTab>('revenue')
+  const [exporting, setExporting] = useState(false)
+  const [toastMsg, setToastMsg] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
 
-  const openAudit = (entityName: string, period: string, metric: string, metricLabel: string, formattedValue: string) => {
-    setAuditTarget({
-      entityName,
-      period,
-      metric,
-      metricLabel,
-      formattedValue,
-    })
-  }
+  // Provenance modal state
+  const [provOpen, setProvOpen] = useState(false)
+  const [provLoading, setProvLoading] = useState(false)
+  const [provError, setProvError] = useState<string | null>(null)
+  const [provData, setProvData] = useState<AuditEvidenceResponse | null>(null)
+  const [provTitle, setProvTitle] = useState<string>('')
 
-  // Fetch all available entities
-  const { data: entities = [] } = useQuery({
+  const {
+    data: entities = [],
+    isLoading: entitiesLoading,
+  } = useQuery({
     queryKey: ['analytics-entities'],
     queryFn: getEntities,
   })
 
-  // Ensure default comparison entity is valid and distinct from selectedEntity
   useEffect(() => {
-    if (entities.length > 0) {
-      if (!compareEntity || compareEntity === selectedEntity) {
-        const nextPeer = entities.find((e) => e !== selectedEntity) || 'Apex Global Systems'
-        setCompareEntity(nextPeer)
-      }
+    if (!selectedEntity && entities.length > 0) {
+      setSelectedEntity(entities[0])
+    } else if (selectedEntity && entities.length > 0 && !entities.includes(selectedEntity)) {
+      setSelectedEntity(entities[0])
     }
-  }, [selectedEntity, entities, compareEntity])
+  }, [entities, selectedEntity])
 
-  // Global platform summary
-  const { data: current } = useQuery({
-    queryKey: ['analytics-current'],
-    queryFn: getAnalytics,
-  })
-
-  // Primary entity historical data
   const {
     data: historical = [],
-    isLoading: historicalLoading,
-    error,
-    refetch,
-  } = useQuery<HistoricalPeriodData[]>({
+    isLoading: histLoading,
+    error: histError,
+  } = useQuery({
     queryKey: ['analytics-historical', selectedEntity],
-    queryFn: () => getHistoricalAnalytics(selectedEntity),
+    queryFn: () => getHistoricalAnalytics(selectedEntity || undefined),
+    enabled: Boolean(selectedEntity) || entities.length === 0,
   })
 
-  // Peer entity historical data
-  const activePeer = compareEntity && compareEntity !== selectedEntity
-    ? compareEntity
-    : (entities.find((e) => e !== selectedEntity) || 'Apex Global Systems')
+  const filteredPeriods = useMemo(() => {
+    if (selectedPeriod === 'ALL') return historical
+    return historical.filter((p) => p.period === selectedPeriod)
+  }, [historical, selectedPeriod])
 
-  const {
-    data: compareHistorical = [],
-    isLoading: compareLoading,
-  } = useQuery<HistoricalPeriodData[]>({
-    queryKey: ['analytics-historical', activePeer],
-    queryFn: () => getHistoricalAnalytics(activePeer),
-    enabled: compareMode && !!activePeer,
-  })
+  const activePeriodRow: HistoricalPeriodData | undefined =
+    filteredPeriods[filteredPeriods.length - 1] ?? historical[historical.length - 1]
 
-  // Calculate dynamic KPI metrics from actual extracted periods
-  const hasData = historical && historical.length > 0
-  const latest = hasData ? historical[historical.length - 1] : null
-  const previous = hasData && historical.length > 1 ? historical[historical.length - 2] : null
+  const prevPeriodRow: HistoricalPeriodData | undefined = useMemo(() => {
+    if (!activePeriodRow) return undefined
+    const idx = historical.findIndex((p) => p.period === activePeriodRow.period)
+    return idx > 0 ? historical[idx - 1] : undefined
+  }, [historical, activePeriodRow])
 
-  // Peer latest metric
-  const hasCompareData = compareHistorical && compareHistorical.length > 0
-  const compareLatest = hasCompareData ? compareHistorical[compareHistorical.length - 1] : null
+  async function inspectMetric(metric: string, period?: string, title?: string) {
+    if (!selectedEntity && !activePeriodRow) return
+    const entity = selectedEntity || activePeriodRow?.entity_name || ''
+    const targetPeriod = period || activePeriodRow?.period || ''
+    if (!entity || !targetPeriod) return
 
-  // Growth calculations
-  const revGrowth = latest && previous && previous.revenue > 0
-    ? ((latest.revenue - previous.revenue) / previous.revenue * 100).toFixed(1)
-    : null
-
-  const profitGrowth = latest && previous && previous.profit > 0
-    ? ((latest.profit - previous.profit) / previous.profit * 100).toFixed(1)
-    : null
-
-  const assetGrowth = latest && previous && previous.total_assets > 0
-    ? ((latest.total_assets - previous.total_assets) / previous.total_assets * 100).toFixed(1)
-    : null
-
-  // Union of all unique reporting periods across both companies
-  const allPeriods = Array.from(
-    new Set([
-      ...historical.map((h) => h.period),
-      ...compareHistorical.map((c) => c.period)
-    ])
-  ).sort()
-
-  // Clean, robust dataset for Recharts without keys containing spaces
-  const comparativeChartData = allPeriods.map((period) => {
-    const h = historical.find((x) => x.period === period)
-    const peer = compareHistorical.find((x) => x.period === period)
-    return {
-      period,
-      primaryRev: h ? h.revenue : 0,
-      peerRev: peer ? peer.revenue : 0,
-      primaryProfit: h ? h.profit : 0,
-      peerProfit: peer ? peer.profit : 0,
-      primaryMargin: h ? h.profit_margin : 0,
-      peerMargin: peer ? peer.profit_margin : 0,
-      primaryDebt: h ? h.total_debt : 0,
-      peerDebt: peer ? peer.total_debt : 0,
-      primaryAssets: h ? h.total_assets : 0,
-      peerAssets: peer ? peer.total_assets : 0,
-    }
-  })
-
-  const handleDownloadPdf = async () => {
+    FinovaXAudio.playClick()
+    setProvTitle(title || `${metric} (${targetPeriod})`)
+    setProvOpen(true)
+    setProvLoading(true)
+    setProvError(null)
+    setProvData(null)
     try {
-      setDownloadingPdf(true)
-      await downloadExecutivePdf(selectedEntity)
-    } catch {
-      alert('Failed to generate or download Executive PDF Dossier. Please try again.')
+      const evidence = await getAuditEvidence(entity, targetPeriod, metric)
+      setProvData(evidence)
+      FinovaXAudio.playSuccess()
+    } catch (err) {
+      setProvError(extractApiError(err))
+      FinovaXAudio.playError()
     } finally {
-      setDownloadingPdf(false)
+      setProvLoading(false)
     }
   }
 
-  const handleToggleCompare = () => {
-    if (!compareMode) {
-      const fallbackPeer = entities.find((e) => e !== selectedEntity) || 'Apex Global Systems'
-      setCompareEntity(fallbackPeer)
-      setCompareMode(true)
-    } else {
-      setCompareMode(false)
+  async function handleExportPdf() {
+    FinovaXAudio.playClick()
+    setExporting(true)
+    setActionError(null)
+    try {
+      await downloadExecutivePdf(selectedEntity || undefined)
+      FinovaXAudio.playSuccess()
+      setToastMsg(`Executive Dossier PDF downloaded for ${selectedEntity || 'Entity'}.`)
+    } catch (err) {
+      FinovaXAudio.playError()
+      setActionError(extractApiError(err))
+    } finally {
+      setExporting(false)
     }
   }
 
-  const CustomChartTooltip = ({ active, payload, label }: any) => {
-    if (active && payload && payload.length) {
-      return (
-        <div className="bg-[#141F30] border border-white/[0.09] rounded-xl p-3 shadow-[0_12px_32px_rgba(0,0,0,0.6)] backdrop-blur-md">
-          <p className="text-[11px] font-semibold text-fv-muted uppercase tracking-wider mb-2">{label}</p>
-          <div className="space-y-1.5">
-            {payload.map((entry: any, index: number) => (
-              <div key={index} className="flex items-center justify-between gap-4">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: entry.color }} />
-                  <span className="text-[12px] font-medium text-fv-primary">{entry.name}:</span>
-                </div>
-                <span className="text-[12px] font-bold font-mono text-white">
-                  {typeof entry.value === 'number' && entry.name?.toLowerCase().includes('margin')
-                    ? `${entry.value.toFixed(1)}%`
-                    : formatCurrency(Number(entry.value))}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )
-    }
-    return null
-  }
+  const revDelta = activePeriodRow ? computeDelta(activePeriodRow.revenue, prevPeriodRow?.revenue, ' vs prior') : null
+  const ebitDelta = activePeriodRow
+    ? computeDelta(activePeriodRow.operating_profit, prevPeriodRow?.operating_profit, ' vs prior')
+    : null
+  const cashDelta = activePeriodRow ? computeDelta(activePeriodRow.cash, prevPeriodRow?.cash, ' vs prior') : null
 
   return (
-    <div className="p-6 lg:p-8 max-w-7xl mx-auto space-y-6 animate-fade-in">
-      {/* Header Section */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-2 border-b border-white/[0.06]">
-        <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-accent-cyan bg-accent-cyan/10 px-2 py-0.5 rounded border border-accent-cyan/20">
-              Live Aggregate
-            </span>
-            <span className="text-xs text-fv-muted">
-              {historical.length} Reporting Periods Indexed &bull; {current?.total_documents || 47} Global Documents
-            </span>
-          </div>
-          <h1 className="text-2xl lg:text-3xl font-extrabold text-white tracking-tight">
-            Financial &amp; Risk Intelligence
-          </h1>
-          <p className="text-xs lg:text-sm text-fv-muted mt-0.5">
-            Multi-year trend analysis extracted directly from verified enterprise documents.
-          </p>
-        </div>
+    <div className="relative flex flex-col min-h-screen overflow-hidden bg-primary/10">
+      {/* Visible Background Video */}
+      <video
+        src="/videos/overview-bg.mp4"
+        autoPlay
+        muted
+        loop
+        playsInline
+        preload="auto"
+        aria-hidden="true"
+        className="absolute inset-0 w-full h-full object-cover pointer-events-none z-0 opacity-90"
+      />
+      {/* Light Translucent Scrim (keeps video visible while cards remain crisp) */}
+      <div
+        className="absolute inset-0 pointer-events-none z-[1]"
+        style={{
+          background:
+            'linear-gradient(180deg, rgba(244, 250, 255, 0.38) 0%, rgba(244, 250, 255, 0.28) 50%, rgba(232, 246, 255, 0.42) 100%)',
+        }}
+        aria-hidden="true"
+      />
 
-        {/* Action Controls */}
-        <div className="flex flex-wrap items-center gap-2.5">
-          {/* Primary Entity Selector */}
-          <div className="flex items-center gap-2 bg-[#101827] border border-white/[0.09] rounded-lg px-3 py-2 text-xs shadow-sm hover:border-accent-cyan/40 transition-colors">
-            <Building2 className="w-4 h-4 text-accent-cyan" />
-            <span className="text-fv-muted font-medium">Entity:</span>
-            <select
-              value={selectedEntity}
-              onChange={(e) => {
-                const newEntity = e.target.value
-                setSelectedEntity(newEntity)
-                if (compareEntity === newEntity) {
-                  const alt = entities.find((ent) => ent !== newEntity) || ''
-                  setCompareEntity(alt)
-                }
-              }}
-              className="bg-transparent text-fv-primary font-semibold focus:outline-none cursor-pointer pr-2"
-            >
-              {entities.length > 0 ? (
-                entities.map((ent) => (
-                  <option key={ent} value={ent} className="bg-[#101827] text-white">
-                    {ent}
-                  </option>
-                ))
-              ) : (
-                <option value="Meridian Technologies" className="bg-[#101827] text-white">
-                  Meridian Technologies
-                </option>
-              )}
-            </select>
+      {/* Sticky Entity & Export Header */}
+      <header className="sticky top-0 z-20 bg-surface-container-lowest/90 backdrop-blur-md border-b border-outline-variant/50 px-gutter-lg py-gutter-md">
+        <div className="max-w-[1440px] mx-auto flex flex-col md:flex-row md:items-center md:justify-between gap-gutter-md">
+          <div>
+            <h1 className="font-headline text-headline-lg text-on-surface">Financial Overview</h1>
+            <p className="font-body text-body-sm text-on-surface-variant">
+              Click any metric or ledger citation to inspect source document provenance.
+            </p>
           </div>
 
-          {/* Peer Comparison Toggle */}
-          <button
-            onClick={handleToggleCompare}
-            className={cn(
-              "flex items-center gap-1.5 py-2 px-3 text-xs font-semibold rounded-lg border transition-all",
-              compareMode
-                ? "bg-accent-emerald text-[#04110D] border-accent-emerald shadow-emerald font-bold"
-                : "bg-white/[0.04] hover:bg-white/[0.08] border-white/[0.09] text-fv-secondary hover:text-white"
-            )}
-            title="Compare side-by-side with a peer entity"
-          >
-            <ArrowRightLeft className="w-3.5 h-3.5" />
-            {compareMode ? 'Comparing Peer' : 'Compare Peer'}
-          </button>
-
-          {/* Export Executive PDF Dossier */}
-          <button
-            onClick={handleDownloadPdf}
-            disabled={downloadingPdf || historicalLoading}
-            className="flex items-center gap-1.5 py-2 px-3 text-xs font-semibold bg-accent-cyan/10 hover:bg-accent-cyan/20 border border-accent-cyan/30 text-accent-cyan rounded-lg transition-colors shadow-cyan"
-            title="Download institutional Executive PDF Report"
-          >
-            {downloadingPdf ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <FileDown className="w-3.5 h-3.5" />
-            )}
-            Executive PDF
-          </button>
-
-          {/* Run Workflow CTA */}
-          <Link
-            to="/workflows/new"
-            className="btn-primary py-2 px-3 text-xs flex items-center gap-1.5 shrink-0"
-          >
-            <PlusCircle className="w-3.5 h-3.5" /> Run Workflow
-          </Link>
-        </div>
-      </div>
-
-      {/* Comparison Active Banner */}
-      {compareMode && (
-        <div className="p-4 rounded-xl bg-gradient-to-r from-accent-cyan/15 via-accent-emerald/15 to-[#101827] border border-accent-cyan/30 flex flex-wrap items-center justify-between gap-4 animate-fade-in shadow-lg">
-          <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-lg bg-accent-cyan/20 text-accent-cyan flex items-center justify-center font-bold text-xs tracking-wider border border-accent-cyan/30">
-              VS
-            </div>
+          <div className="flex flex-wrap items-center gap-gutter-sm">
             <div>
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-bold text-accent-cyan font-mono">{selectedEntity}</span>
-                <span className="text-xs text-fv-muted font-normal uppercase tracking-wider">versus</span>
-                <span className="text-sm font-bold text-accent-emerald font-mono">{activePeer}</span>
-              </div>
-              <p className="text-xs text-fv-muted mt-0.5">
-                Benchmark financial trajectory, operational margins, and leverage comparison.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="flex items-center gap-1.5 bg-[#0A0F1C]/80 border border-accent-emerald/40 rounded-lg px-2.5 py-1.5">
-              <span className="text-[11px] text-fv-muted">Select Peer:</span>
+              <label htmlFor="entity-select" className="sr-only">
+                Select legal entity
+              </label>
               <select
-                value={activePeer}
-                onChange={(e) => setCompareEntity(e.target.value)}
-                className="bg-transparent text-accent-emerald text-xs font-bold focus:outline-none cursor-pointer"
+                id="entity-select"
+                value={selectedEntity}
+                onChange={(e) => {
+                  FinovaXAudio.playClick()
+                  setSelectedEntity(e.target.value)
+                  setSelectedPeriod('ALL')
+                }}
+                disabled={entities.length === 0}
+                className="rounded border border-outline-variant bg-surface-container-lowest text-on-surface font-label text-label-lg py-gutter-sm pl-gutter-md pr-8 focus:border-primary focus:ring-1 focus:ring-primary"
               >
-                {entities
-                  .filter((e) => e !== selectedEntity)
-                  .map((ent) => (
-                    <option key={ent} value={ent} className="bg-[#101827] text-white">
+                {entities.length === 0 ? (
+                  <option value="">No entities indexed</option>
+                ) : (
+                  entities.map((ent) => (
+                    <option key={ent} value={ent}>
                       {ent}
                     </option>
-                  ))}
+                  ))
+                )}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="period-select" className="sr-only">
+                Select reporting period
+              </label>
+              <select
+                id="period-select"
+                value={selectedPeriod}
+                onChange={(e) => {
+                  FinovaXAudio.playClick()
+                  setSelectedPeriod(e.target.value)
+                }}
+                disabled={historical.length === 0}
+                className="rounded border border-outline-variant bg-surface-container-lowest text-on-surface font-label text-label-lg py-gutter-sm pl-gutter-md pr-8 focus:border-primary focus:ring-1 focus:ring-primary"
+              >
+                <option value="ALL">All Periods ({historical.length})</option>
+                {historical.map((h) => (
+                  <option key={h.period} value={h.period}>
+                    {h.period}
+                  </option>
+                ))}
               </select>
             </div>
 
             <button
-              onClick={() => setCompareMode(false)}
-              className="p-1.5 rounded-lg bg-white/5 hover:bg-white/10 text-fv-muted hover:text-white transition-colors"
-              title="Close Comparison View"
+              type="button"
+              onClick={handleExportPdf}
+              disabled={exporting || historical.length === 0}
+              className="inline-flex items-center justify-center gap-gutter-sm px-gutter-md py-gutter-sm bg-primary text-on-primary rounded font-label text-label-lg shadow-sm hover:bg-secondary disabled:opacity-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary transition-colors duration-state-change cursor-pointer"
             >
-              <X className="w-4 h-4" />
+              <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                picture_as_pdf
+              </span>
+              <span>{exporting ? 'Exporting…' : 'Export Executive Dossier'}</span>
             </button>
           </div>
         </div>
-      )}
+      </header>
 
-      {error && (
-        <div className="flex items-center justify-between p-4 rounded-lg bg-negative/10 border border-negative/20 text-negative text-sm">
-          <div className="flex items-center gap-2">
-            <AlertTriangle className="w-5 h-5 shrink-0" />
-            <span>Failed to query database analytics. Please verify server connection.</span>
-          </div>
-          <button
-            onClick={() => refetch()}
-            className="text-xs font-semibold underline hover:text-white"
-          >
-            Retry
-          </button>
-        </div>
-      )}
-
-      {/* Dynamic KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 lg:gap-6">
-        {/* Latest Revenue Card */}
-        <div className="card p-5 relative overflow-hidden group hover:border-white/[0.15] transition-all">
-          <div className="absolute top-0 right-0 w-32 h-32 bg-accent-cyan/5 rounded-full blur-2xl -translate-y-1/2 translate-x-1/4 group-hover:bg-accent-cyan/10 transition-colors" />
-          <div className="flex items-center justify-between mb-2 relative z-10">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-fv-muted">
-              Latest Revenue ({latest?.period || 'N/A'})
-            </span>
-            <DollarSign className="w-4 h-4 text-accent-cyan" />
-          </div>
-
-          {!compareMode ? (
-            <>
-              <div className="flex items-baseline gap-2 relative z-10">
-                {historicalLoading ? (
-                  <div className="skeleton h-8 w-24" />
-                ) : (
-                  <span className="metric-value font-mono text-2xl font-bold text-white">
-                    {latest ? formatCurrency(latest.revenue) : '$0'}
-                  </span>
-                )}
-                {revGrowth !== null && (
-                  <span className="text-[11px] font-semibold text-positive flex items-center gap-0.5">
-                    <TrendingUp className="w-3 h-3" /> +{revGrowth}% YoY
-                  </span>
-                )}
-              </div>
-              <span className="text-[11px] text-fv-faint mt-1 block">
-                Extracted from verified income statement
-              </span>
-            </>
-          ) : (
-            <div className="space-y-2 relative z-10 font-mono">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-accent-cyan font-bold truncate max-w-[110px]">{selectedEntity}:</span>
-                <span className="text-white font-bold">{latest ? formatCurrency(latest.revenue) : '-'}</span>
-              </div>
-              <div className="flex items-center justify-between text-xs border-t border-white/[0.05] pt-1.5">
-                <span className="text-accent-emerald font-bold truncate max-w-[110px]">{activePeer}:</span>
-                {compareLoading ? (
-                  <span className="text-fv-muted animate-pulse text-[11px]">Loading...</span>
-                ) : (
-                  <span className="text-white font-bold">{compareLatest ? formatCurrency(compareLatest.revenue) : '-'}</span>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Net Profit & Margin Card */}
-        <div className="card p-5 relative overflow-hidden group hover:border-white/[0.15] transition-all">
-          <div className="absolute top-0 right-0 w-32 h-32 bg-accent-emerald/5 rounded-full blur-2xl -translate-y-1/2 translate-x-1/4 group-hover:bg-accent-emerald/10 transition-colors" />
-          <div className="flex items-center justify-between mb-2 relative z-10">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-fv-muted">
-              Net Profit ({latest?.period || 'N/A'})
-            </span>
-            <Activity className="w-4 h-4 text-accent-emerald" />
-          </div>
-
-          {!compareMode ? (
-            <>
-              <div className="flex items-baseline gap-2 relative z-10">
-                {historicalLoading ? (
-                  <div className="skeleton h-8 w-24" />
-                ) : (
-                  <span
-                    className={cn(
-                      'metric-value font-mono text-2xl font-bold',
-                      latest && latest.profit >= 0 ? 'text-white' : 'text-negative'
-                    )}
-                  >
-                    {latest ? formatCurrency(latest.profit) : '$0'}
-                  </span>
-                )}
-                {latest && (
-                  <span className="text-[11px] font-mono text-fv-muted">
-                    {latest.profit_margin}% margin
-                  </span>
-                )}
-              </div>
-              <span className="text-[11px] text-fv-faint mt-1 block">
-                {profitGrowth ? `${profitGrowth}% YoY profit change` : 'Calculated after operating & tax expenses'}
-              </span>
-            </>
-          ) : (
-            <div className="space-y-2 relative z-10 font-mono">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-accent-cyan font-bold truncate max-w-[110px]">{selectedEntity}:</span>
-                <span className="text-white font-bold">
-                  {latest ? `${formatCurrency(latest.profit)} (${latest.profit_margin}%)` : '-'}
+      <main className="relative z-10 flex-1 px-gutter-lg py-gutter-lg">
+        <div className="max-w-[1440px] mx-auto flex flex-col gap-gutter-lg">
+          {toastMsg && (
+            <div
+              role="status"
+              className="rounded-md bg-success-container text-on-success-container border border-success/30 px-gutter-md py-gutter-sm flex items-center justify-between gap-gutter-md"
+            >
+              <div className="flex items-center gap-gutter-sm">
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  check_circle
                 </span>
+                <span className="font-label text-label-lg">{toastMsg}</span>
               </div>
-              <div className="flex items-center justify-between text-xs border-t border-white/[0.05] pt-1.5">
-                <span className="text-accent-emerald font-bold truncate max-w-[110px]">{activePeer}:</span>
-                {compareLoading ? (
-                  <span className="text-fv-muted animate-pulse text-[11px]">Loading...</span>
-                ) : (
-                  <span className="text-white font-bold">
-                    {compareLatest ? `${formatCurrency(compareLatest.profit)} (${compareLatest.profit_margin}%)` : '-'}
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Total Assets */}
-        <div className="card p-5 relative overflow-hidden group hover:border-white/[0.15] transition-all">
-          <div className="absolute top-0 right-0 w-32 h-32 bg-accent-indigo/5 rounded-full blur-2xl -translate-y-1/2 translate-x-1/4 group-hover:bg-accent-indigo/10 transition-colors" />
-          <div className="flex items-center justify-between mb-2 relative z-10">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-fv-muted">
-              Total Assets ({latest?.period || 'N/A'})
-            </span>
-            <Layers className="w-4 h-4 text-accent-indigo" />
-          </div>
-
-          {!compareMode ? (
-            <>
-              <div className="flex items-baseline gap-2 relative z-10">
-                {historicalLoading ? (
-                  <div className="skeleton h-8 w-24" />
-                ) : (
-                  <span className="metric-value font-mono text-2xl font-bold text-white">
-                    {latest ? formatCurrency(latest.total_assets) : '$0'}
-                  </span>
-                )}
-                {assetGrowth !== null && (
-                  <span className="text-[11px] font-semibold text-positive flex items-center gap-0.5">
-                    <TrendingUp className="w-3 h-3" /> +{assetGrowth}% YoY
-                  </span>
-                )}
-              </div>
-              <span className="text-[11px] text-fv-faint mt-1 block">
-                Balance sheet asset footprint
-              </span>
-            </>
-          ) : (
-            <div className="space-y-2 relative z-10 font-mono">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-accent-cyan font-bold truncate max-w-[110px]">{selectedEntity}:</span>
-                <span className="text-white font-bold">{latest ? formatCurrency(latest.total_assets) : '-'}</span>
-              </div>
-              <div className="flex items-center justify-between text-xs border-t border-white/[0.05] pt-1.5">
-                <span className="text-accent-emerald font-bold truncate max-w-[110px]">{activePeer}:</span>
-                {compareLoading ? (
-                  <span className="text-fv-muted animate-pulse text-[11px]">Loading...</span>
-                ) : (
-                  <span className="text-white font-bold">{compareLatest ? formatCurrency(compareLatest.total_assets) : '-'}</span>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Debt-to-Equity / Leverage Card */}
-        <div className="card p-5 relative overflow-hidden group hover:border-white/[0.15] transition-all">
-          <div className="absolute top-0 right-0 w-32 h-32 bg-warning/5 rounded-full blur-2xl -translate-y-1/2 translate-x-1/4 group-hover:bg-warning/10 transition-colors" />
-          <div className="flex items-center justify-between mb-2 relative z-10">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-fv-muted">
-              Leverage (Debt / Equity)
-            </span>
-            <ShieldCheck className="w-4 h-4 text-accent-emerald" />
-          </div>
-
-          {!compareMode ? (
-            <>
-              <div className="flex items-baseline gap-2 relative z-10">
-                {historicalLoading ? (
-                  <div className="skeleton h-8 w-24" />
-                ) : (
-                  <span
-                    className={cn(
-                      'metric-value font-mono text-2xl font-bold',
-                      latest && latest.debt_to_equity > 2.0 ? 'text-warning' : 'text-white'
-                    )}
-                  >
-                    {latest ? `${latest.debt_to_equity}x` : '0.0x'}
-                  </span>
-                )}
-                {latest && (
-                  <span
-                    className={cn(
-                      'text-[10px] px-1.5 py-0.5 rounded font-semibold',
-                      latest.debt_to_equity <= 1.5
-                        ? 'bg-positive/10 text-positive border border-positive/20'
-                        : 'bg-warning/10 text-warning border border-warning/20'
-                    )}
-                  >
-                    {latest.debt_to_equity <= 1.5 ? 'Conservative' : 'Leveraged'}
-                  </span>
-                )}
-              </div>
-              <span className="text-[11px] text-fv-faint mt-1 block">
-                Total Debt: {latest ? formatCurrency(latest.total_debt) : '$0'}
-              </span>
-            </>
-          ) : (
-            <div className="space-y-2 relative z-10 font-mono">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-accent-cyan font-bold truncate max-w-[110px]">{selectedEntity}:</span>
-                <span className={cn("font-bold", latest && latest.debt_to_equity > 2.0 ? "text-warning" : "text-white")}>
-                  {latest ? `${latest.debt_to_equity}x (Debt: ${formatCurrency(latest.total_debt)})` : '-'}
-                </span>
-              </div>
-              <div className="flex items-center justify-between text-xs border-t border-white/[0.05] pt-1.5">
-                <span className="text-accent-emerald font-bold truncate max-w-[110px]">{activePeer}:</span>
-                {compareLoading ? (
-                  <span className="text-fv-muted animate-pulse text-[11px]">Loading...</span>
-                ) : (
-                  <span className="text-positive font-bold">
-                    {compareLatest ? `${compareLatest.debt_to_equity}x (Debt: ${formatCurrency(compareLatest.total_debt)})` : '-'}
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-
-      {/* ═══ ADVANCED ANALYTICS SECTION ═══ */}
-      {hasData && !historicalLoading && (
-        <div className="space-y-6">
-
-          {/* ── Row 1: Financial Health Radar + DuPont ROE Decomposition ── */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-
-            {/* Financial Health Radar Chart */}
-            <div className="card p-6">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider flex items-center gap-2">
-                    <Target className="w-4 h-4 text-accent-cyan" /> Financial Health Radar
-                  </h3>
-                  <p className="text-[11px] text-fv-muted mt-0.5">
-                    6-axis multidimensional performance profile for {selectedEntity}
-                  </p>
-                </div>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded border border-accent-cyan/20 bg-accent-cyan/5 text-accent-cyan">
-                  {latest?.period}
-                </span>
-              </div>
-              {latest ? (
-                <ResponsiveContainer width="100%" height={280}>
-                  <RadarChart
-                    data={[
-                      { axis: 'Margin', value: Math.min(Math.max(latest.profit_margin, 0), 100), fullMark: 100 },
-                      { axis: 'Revenue\nGrowth', value: revGrowth ? Math.min(Math.max(parseFloat(revGrowth) + 30, 0), 100) : 50, fullMark: 100 },
-                      { axis: 'Asset\nEfficiency', value: latest.total_assets > 0 ? Math.min((latest.revenue / latest.total_assets) * 40, 100) : 50, fullMark: 100 },
-                      { axis: 'Solvency', value: Math.min(Math.max(100 - (latest.debt_to_equity * 20), 10), 100), fullMark: 100 },
-                      { axis: 'Profit\nQuality', value: Math.min(Math.max(latest.profit_margin * 4, 0), 100), fullMark: 100 },
-                      { axis: 'Scale', value: Math.min((latest.revenue / 1_000_000_000) * 10, 100), fullMark: 100 },
-                    ]}
-                    margin={{ top: 10, right: 30, bottom: 10, left: 30 }}
-                  >
-                    <PolarGrid stroke="rgba(255,255,255,0.08)" />
-                    <PolarAngleAxis
-                      dataKey="axis"
-                      tick={{ fill: 'rgba(255,255,255,0.5)', fontSize: 11, fontWeight: 600 }}
-                    />
-                    <Radar
-                      name={selectedEntity}
-                      dataKey="value"
-                      stroke="#4CC9F0"
-                      fill="#4CC9F0"
-                      fillOpacity={0.15}
-                      strokeWidth={2}
-                    />
-                    {compareMode && compareLatest && (
-                      <Radar
-                        name={activePeer}
-                        dataKey="value"
-                        stroke="#10B981"
-                        fill="#10B981"
-                        fillOpacity={0.1}
-                        strokeWidth={2}
-                      />
-                    )}
-                    <Tooltip
-                      contentStyle={{ background: '#141F30', border: '1px solid rgba(255,255,255,0.09)', borderRadius: 10, fontSize: 11 }}
-                      formatter={(v: any) => [`${Number(v).toFixed(0)}/100`, 'Score']}
-                    />
-                    <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '8px' }} />
-                  </RadarChart>
-                </ResponsiveContainer>
-              ) : (
-                <div className="h-[280px] flex items-center justify-center text-fv-muted text-sm">No data available</div>
-              )}
-            </div>
-
-            {/* DuPont ROE Decomposition – Waterfall / Composed Chart */}
-            <div className="card p-6">
-              <div className="flex items-center justify-between mb-4">
-                <div>
-                  <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider flex items-center gap-2">
-                    <Zap className="w-4 h-4 text-warning" /> DuPont ROE Decomposition
-                  </h3>
-                  <p className="text-[11px] text-fv-muted mt-0.5">
-                    Return on Equity = Net Margin × Asset Turnover × Equity Multiplier
-                  </p>
-                </div>
-              </div>
-              <ResponsiveContainer width="100%" height={280}>
-                <ComposedChart
-                  data={historical.map(h => ({
-                    period: h.period,
-                    netMargin: h.profit_margin,
-                    assetTurnover: h.total_assets > 0 ? parseFloat((h.revenue / h.total_assets).toFixed(2)) : 0,
-                    equityMultiplier: h.total_equity > 0 ? parseFloat((h.total_assets / h.total_equity).toFixed(2)) : 0,
-                    roe: h.total_equity > 0 ? parseFloat(((h.profit / h.total_equity) * 100).toFixed(1)) : 0,
-                  }))}
-                  margin={{ top: 10, right: 10, left: -10, bottom: 0 }}
-                >
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                  <XAxis dataKey="period" stroke="rgba(255,255,255,0.2)" fontSize={11} tickLine={false} axisLine={false} dy={10} />
-                  <YAxis yAxisId="left" stroke="rgba(255,255,255,0.2)" fontSize={11} tickLine={false} axisLine={false} tickFormatter={v => `${v}%`} />
-                  <YAxis yAxisId="right" orientation="right" stroke="rgba(255,255,255,0.2)" fontSize={11} tickLine={false} axisLine={false} tickFormatter={v => `${v}x`} />
-                  <Tooltip
-                    cursor={false}
-                    contentStyle={{ background: '#141F30', border: '1px solid rgba(255,255,255,0.09)', borderRadius: 10, fontSize: 11 }}
-                    formatter={(v: any, name: string) => [
-                      name.includes('Multiplier') || name.includes('Turnover') ? `${v}x` : `${v}%`,
-                      name
-                    ]}
-                  />
-                  <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '16px' }} />
-                  <ReferenceLine yAxisId="left" y={0} stroke="rgba(255,255,255,0.1)" />
-                  <Bar yAxisId="left" dataKey="netMargin" name="Net Margin (%)" fill="#4CC9F0" radius={[4,4,0,0]} maxBarSize={28} opacity={0.85} />
-                  <Bar yAxisId="left" dataKey="roe" name="ROE (%)" fill="#F59E0B" radius={[4,4,0,0]} maxBarSize={28} opacity={0.85} />
-                  <Line yAxisId="right" type="monotone" dataKey="equityMultiplier" name="Equity Multiplier (x)" stroke="#A78BFA" strokeWidth={2.5} dot={{ fill: '#A78BFA', r: 4 }} />
-                  <Line yAxisId="right" type="monotone" dataKey="assetTurnover" name="Asset Turnover (x)" stroke="#10B981" strokeWidth={2} strokeDasharray="4 4" dot={{ fill: '#10B981', r: 3 }} />
-                </ComposedChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          {/* ── Row 2: Animated Ratio Gauge Scorecard ── */}
-          <div className="card p-6">
-            <div className="mb-5">
-              <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-accent-emerald" /> Financial Ratio Intelligence Panel
-              </h3>
-              <p className="text-[11px] text-fv-muted mt-0.5">
-                Real-time ratio benchmarks derived from extracted filings — {latest?.period}
-              </p>
-            </div>
-            {latest ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-4">
-                {[
-                  { label: 'Net Margin', value: latest.profit_margin, unit: '%', max: 40, color: '#4CC9F0', good: (v: number) => v > 10, warn: (v: number) => v > 0 },
-                  { label: 'Gross Margin', value: latest.total_assets > 0 && latest.gross_profit ? parseFloat(((latest.gross_profit / latest.revenue) * 100).toFixed(1)) : 0, unit: '%', max: 80, color: '#2DD4BF', good: (v: number) => v > 40, warn: (v: number) => v > 20 },
-                  { label: 'Asset Turnover', value: latest.total_assets > 0 ? parseFloat((latest.revenue / latest.total_assets).toFixed(2)) : 0, unit: 'x', max: 3, color: '#6C8EF5', good: (v: number) => v > 0.8, warn: (v: number) => v > 0.4 },
-                  { label: 'ROE', value: latest.total_equity > 0 ? parseFloat(((latest.profit / latest.total_equity) * 100).toFixed(1)) : 0, unit: '%', max: 50, color: '#F59E0B', good: (v: number) => v > 15, warn: (v: number) => v > 5 },
-                  { label: 'D/E Ratio', value: latest.debt_to_equity, unit: 'x', max: 5, color: '#F5627A', good: (v: number) => v < 1.5, warn: (v: number) => v < 3 },
-                  { label: 'Op. Leverage', value: latest.operating_profit && latest.revenue > 0 ? parseFloat(((latest.operating_profit / latest.revenue) * 100).toFixed(1)) : 0, unit: '%', max: 40, color: '#A78BFA', good: (v: number) => v > 15, warn: (v: number) => v > 5 },
-                ].map((kpi) => {
-                  const pct = Math.min(Math.max((kpi.value / kpi.max) * 100, 0), 100)
-                  const r = 38
-                  const circ = 2 * Math.PI * r
-                  const dash = (pct / 100) * circ
-                  const isGood = kpi.good(kpi.value)
-                  const isWarn = !isGood && kpi.warn(kpi.value)
-                  const trackColor = isGood ? '#10B981' : isWarn ? '#F59E0B' : '#F5627A'
-                  return (
-                    <div key={kpi.label} className="flex flex-col items-center gap-2">
-                      <div className="relative w-[90px] h-[90px]">
-                        <svg viewBox="0 0 90 90" className="w-full h-full -rotate-90">
-                          <circle cx="45" cy="45" r={r} fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="8" />
-                          <circle
-                            cx="45" cy="45" r={r} fill="none"
-                            stroke={trackColor}
-                            strokeWidth="8"
-                            strokeLinecap="round"
-                            strokeDasharray={`${dash} ${circ}`}
-                            style={{ transition: 'stroke-dasharray 1s ease-in-out', filter: `drop-shadow(0 0 6px ${trackColor}80)` }}
-                          />
-                        </svg>
-                        <div className="absolute inset-0 flex flex-col items-center justify-center">
-                          <span className="text-[15px] font-bold font-mono text-white leading-none">
-                            {kpi.value}{kpi.unit}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="text-center">
-                        <div className="text-[11px] font-semibold text-fv-secondary">{kpi.label}</div>
-                        <div className={cn(
-                          'text-[10px] font-bold mt-0.5',
-                          isGood ? 'text-positive' : isWarn ? 'text-warning' : 'text-negative'
-                        )}>
-                          {isGood ? '✓ Healthy' : isWarn ? '⚠ Monitor' : '✗ Risk'}
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            ) : (
-              <div className="h-24 flex items-center justify-center text-fv-muted text-sm">Run a workflow to see ratios</div>
-            )}
-          </div>
-
-          {/* ── Row 3: Multi-Metric Sparkline Trend Scorecard ── */}
-          <div className="card p-6">
-            <div className="mb-5">
-              <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider flex items-center gap-2">
-                <TrendingUp className="w-4 h-4 text-accent-indigo" /> Multi-Period Trend Scorecard
-              </h3>
-              <p className="text-[11px] text-fv-muted mt-0.5">
-                Period-over-period trajectory for key financial KPIs — all {historical.length} periods
-              </p>
-            </div>
-            <ResponsiveContainer width="100%" height={220}>
-              <ComposedChart
-                data={historical.map(h => ({
-                  period: h.period,
-                  revenue: h.revenue / 1_000_000,
-                  profit: h.profit / 1_000_000,
-                  assets: h.total_assets / 1_000_000,
-                  debt: h.total_debt / 1_000_000,
-                }))}
-                margin={{ top: 10, right: 20, left: 0, bottom: 0 }}
+              <button
+                type="button"
+                onClick={() => setToastMsg(null)}
+                aria-label="Dismiss notification"
+                className="text-on-success-container hover:opacity-75 cursor-pointer"
               >
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.04)" vertical={false} />
-                <XAxis dataKey="period" stroke="rgba(255,255,255,0.2)" fontSize={11} tickLine={false} axisLine={false} dy={10} />
-                <YAxis stroke="rgba(255,255,255,0.2)" fontSize={11} tickLine={false} axisLine={false} tickFormatter={v => `$${v}M`} />
-                <Tooltip
-                  contentStyle={{ background: '#141F30', border: '1px solid rgba(255,255,255,0.09)', borderRadius: 10, fontSize: 11 }}
-                  formatter={(v: any, name: string) => [`$${Number(v).toFixed(0)}M`, name]}
-                />
-                <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '12px' }} />
-                <Area type="monotone" dataKey="revenue" name="Revenue" stroke="#4CC9F0" fill="#4CC9F033" strokeWidth={2.5} dot={false} />
-                <Area type="monotone" dataKey="assets" name="Total Assets" stroke="#6C8EF5" fill="#6C8EF520" strokeWidth={1.5} dot={false} />
-                <Line type="monotone" dataKey="profit" name="Net Income" stroke="#2DD4BF" strokeWidth={2.5} dot={{ fill: '#2DD4BF', r: 4 }} />
-                <Line type="monotone" dataKey="debt" name="Total Debt" stroke="#F5627A" strokeWidth={2} strokeDasharray="5 3" dot={{ fill: '#F5627A', r: 3 }} />
-              </ComposedChart>
-            </ResponsiveContainer>
-          </div>
-
-        </div>
-      )}
-
-      {/* Main Charts Section */}
-      {!hasData && !historicalLoading ? (
-        /* Empty State */
-        <div className="card p-12 text-center max-w-xl mx-auto space-y-4 border-dashed border-white/[0.1]">
-          <div className="w-14 h-14 rounded-2xl bg-accent-cyan/10 text-accent-cyan mx-auto flex items-center justify-center">
-            <BarChart3 className="w-7 h-7" />
-          </div>
-          <div className="space-y-1">
-            <h3 className="text-lg font-bold text-white">No Extracted History for {selectedEntity}</h3>
-            <p className="text-xs text-fv-muted max-w-md mx-auto">
-              No canonical financial periods were found for this entity in the database.
-            </p>
-          </div>
-          <Link to="/workflows/new" className="btn-primary inline-flex items-center gap-2 text-xs py-2 px-4">
-            <PlusCircle className="w-4 h-4" /> Trigger New Workflow Ingestion
-          </Link>
-        </div>
-      ) : !compareMode ? (
-        /* Standard Single-Entity Visualizations */
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Chart 1: Revenue vs Operating Expenses */}
-            <div className="card p-6">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider flex items-center gap-2">
-                    <BarChart3 className="w-4 h-4 text-accent-cyan" /> Revenue vs. Operating Expenses
-                  </h3>
-                  <p className="text-[11px] text-fv-muted mt-0.5">
-                    Multi-year operational efficiency across all {historical.length} periods
-                  </p>
-                </div>
-              </div>
-              <div className="h-[280px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={historical} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                    <XAxis
-                      dataKey="period"
-                      stroke="rgba(255,255,255,0.2)"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                      dy={10}
-                    />
-                    <YAxis
-                      stroke="rgba(255,255,255,0.2)"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(val) => formatCurrency(val)}
-                    />
-                    <Tooltip content={<CustomChartTooltip />} cursor={false} />
-                    <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '16px' }} />
-                    <Bar
-                      dataKey="revenue"
-                      name="Total Revenue"
-                      fill="#4CC9F0"
-                      radius={[4, 4, 0, 0]}
-                      maxBarSize={36}
-                    />
-                    <Bar
-                      dataKey="expenses"
-                      name="Operating Expenses"
-                      fill="#6366F1"
-                      radius={[4, 4, 0, 0]}
-                      maxBarSize={36}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-
-            {/* Chart 2: Net Profit & Operating Profit Trajectory */}
-            <div className="card p-6">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider flex items-center gap-2">
-                    <Activity className="w-4 h-4 text-accent-emerald" /> Net Profit &amp; Operating Profit Trajectory
-                  </h3>
-                  <p className="text-[11px] text-fv-muted mt-0.5">
-                    Bottom-line performance trajectory over time
-                  </p>
-                </div>
-              </div>
-              <div className="h-[280px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={historical} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="colorProfit" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#2DD4BF" stopOpacity={0.3} />
-                        <stop offset="95%" stopColor="#2DD4BF" stopOpacity={0.0} />
-                      </linearGradient>
-                      <linearGradient id="colorOpProfit" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#F59E0B" stopOpacity={0.2} />
-                        <stop offset="95%" stopColor="#F59E0B" stopOpacity={0.0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                    <XAxis
-                      dataKey="period"
-                      stroke="rgba(255,255,255,0.2)"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                      dy={10}
-                    />
-                    <YAxis
-                      stroke="rgba(255,255,255,0.2)"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(val) => formatCurrency(val)}
-                    />
-                    <Tooltip content={<CustomChartTooltip />} cursor={{ stroke: 'rgba(255,255,255,0.15)', strokeDasharray: '3 3' }} />
-                    <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '16px' }} />
-                    <Area
-                      type="monotone"
-                      dataKey="profit"
-                      name="Net Income"
-                      stroke="#2DD4BF"
-                      strokeWidth={2.5}
-                      fillOpacity={1}
-                      fill="url(#colorProfit)"
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="operating_profit"
-                      name="Operating Profit"
-                      stroke="#F59E0B"
-                      strokeWidth={2}
-                      strokeDasharray="4 4"
-                      fillOpacity={1}
-                      fill="url(#colorOpProfit)"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          </div>
-
-          {/* Chart 3: Balance Sheet Capital Structure */}
-          <div className="card p-6">
-            <div className="flex items-center justify-between mb-6">
-              <div>
-                <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-accent-indigo" /> Balance Sheet Capital Structure (Assets, Liabilities &amp; Equity)
-                </h3>
-                <p className="text-[11px] text-fv-muted mt-0.5">
-                  Solvency and capital resilience evolution
-                </p>
-              </div>
-            </div>
-            <div className="h-[280px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={historical} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                  <XAxis
-                    dataKey="period"
-                    stroke="rgba(255,255,255,0.2)"
-                    fontSize={11}
-                    tickLine={false}
-                    axisLine={false}
-                    dy={10}
-                  />
-                  <YAxis
-                    stroke="rgba(255,255,255,0.2)"
-                    fontSize={11}
-                    tickLine={false}
-                    axisLine={false}
-                    tickFormatter={(val) => formatCurrency(val)}
-                  />
-                  <Tooltip content={<CustomChartTooltip />} cursor={false} />
-                  <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '16px' }} />
-                  <Bar
-                    dataKey="total_assets"
-                    name="Total Assets"
-                    fill="#6C8EF5"
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={32}
-                  />
-                  <Bar
-                    dataKey="total_liabilities"
-                    name="Total Liabilities"
-                    fill="#F5627A"
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={32}
-                  />
-                  <Bar
-                    dataKey="total_equity"
-                    name="Total Equity"
-                    fill="#19D3A2"
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={32}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          {/* Historical Data Breakdown Table */}
-          <div className="card p-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-              <div>
-                <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider">
-                  Extracted Financial Performance Ledger
-                </h3>
-                <p className="text-[11px] text-fv-muted mt-0.5">
-                  Direct canonical records normalized from uploaded reports for {selectedEntity}
-                </p>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[10px] text-accent-cyan bg-accent-cyan/10 border border-accent-cyan/25 px-2.5 py-1 rounded-full flex items-center gap-1.5 font-medium shadow-sm">
-                  <ShieldCheck className="w-3.5 h-3.5 text-accent-cyan" />
-                  Audit Inspector Active: Click any number to view source snippet
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  close
                 </span>
-                <span className="badge-positive text-[10px] px-2 py-0.5 rounded font-mono">
-                  {historical.length} Periods Verified
+              </button>
+            </div>
+          )}
+
+          {(actionError || histError) && (
+            <div role="alert" className="rounded-md bg-error-container text-on-error-container border border-error/30 px-gutter-md py-gutter-sm font-body text-body-sm">
+              {actionError || extractApiError(histError)}
+            </div>
+          )}
+
+          {!entitiesLoading && !histLoading && historical.length === 0 ? (
+            <div className="bg-surface-container-lowest rounded-md border border-outline-variant/50 p-section text-center flex flex-col items-center gap-gutter-md">
+              <div className="w-14 h-14 rounded-full bg-primary-container text-primary flex items-center justify-center">
+                <span className="material-symbols-outlined text-[28px]" aria-hidden="true">
+                  upload_file
                 </span>
               </div>
+              <div className="max-w-lg">
+                <h2 className="font-headline text-headline-md text-on-surface">
+                  No Financial Statements Extracted Yet
+                </h2>
+                <p className="font-body text-body-md text-on-surface-variant mt-1">
+                  Upload a corporate financial report (CSV, XLSX, PDF, or TXT) in Document Vault to populate verified historical metrics, ratios, and source provenance.
+                </p>
+              </div>
+              <Link
+                to="/documents"
+                onClick={() => FinovaXAudio.playClick()}
+                className="inline-flex items-center gap-gutter-sm px-gutter-lg py-gutter-sm rounded bg-primary text-on-primary font-label text-label-lg hover:bg-secondary transition-colors duration-state-change"
+              >
+                <span className="material-symbols-outlined text-[18px]" aria-hidden="true">
+                  folder_managed
+                </span>
+                <span>Open Document Vault</span>
+              </Link>
             </div>
+          ) : (
+            <>
+              {/* 3-Column Financial Health Cards */}
+              <section aria-label="Key financial health metrics" className="grid grid-cols-1 md:grid-cols-3 gap-gutter-lg items-stretch">
+                {/* Revenue */}
+                <button
+                  type="button"
+                  onClick={() => inspectMetric('revenue', activePeriodRow?.period, 'Total Revenue')}
+                  className="text-left h-full bg-surface-container-lowest rounded-md border border-outline-variant/40 p-gutter-lg shadow-[0_2px_10px_-2px_rgba(15,41,66,0.05)] hover:border-accent/60 hover:shadow-[0_6px_20px_-4px_rgba(15,41,66,0.09)] transition-colors duration-state-change cursor-pointer flex flex-col justify-between gap-gutter-md"
+                >
+                  <header className="w-full flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-lg text-on-surface-variant">Total Revenue</span>
+                    <span className="inline-flex items-center gap-1 px-gutter-sm py-0.5 rounded-full bg-accent-container text-on-accent-container font-mono text-mono-sm">
+                      <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                        fact_check
+                      </span>
+                      {activePeriodRow?.period || '—'}
+                    </span>
+                  </header>
+                  <div className="w-full flex items-end justify-between gap-gutter-md">
+                    <div>
+                      <p className="font-mono text-mono-lg text-on-surface tabular-nums">
+                        {histLoading ? '…' : activePeriodRow ? formatCurrencyCompact(activePeriodRow.revenue) : '—'}
+                      </p>
+                      <p className="font-mono text-mono-sm text-success tabular-nums mt-1">
+                        {revDelta ?? 'Inspect source provenance'}
+                      </p>
+                    </div>
+                    <svg className="w-24 h-10 text-primary shrink-0" viewBox="0 0 96 40" fill="none" aria-hidden="true">
+                      <polyline points="2,34 22,28 42,30 62,18 80,14 94,6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                      <circle cx="94" cy="6" r="3" fill="#9D4300" />
+                    </svg>
+                  </div>
+                </button>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-white/[0.08] text-fv-muted uppercase font-semibold text-[10px] tracking-wider">
-                    <th className="py-3 px-3">Period</th>
-                    <th className="py-3 px-3 text-right">Revenue</th>
-                    <th className="py-3 px-3 text-right">Gross Profit</th>
-                    <th className="py-3 px-3 text-right">Operating Exp</th>
-                    <th className="py-3 px-3 text-right">Operating Profit</th>
-                    <th className="py-3 px-3 text-right">Net Income</th>
-                    <th className="py-3 px-3 text-right">Total Assets</th>
-                    <th className="py-3 px-3 text-right">Total Debt</th>
-                    <th className="py-3 px-3 text-right">Net Margin</th>
-                    <th className="py-3 px-3 text-right">Debt / Equity</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/[0.04] font-mono">
-                  {historical.map((row) => (
-                    <tr
-                      key={row.period}
-                      className="hover:bg-white/[0.02] transition-colors"
+                {/* Operating Profit */}
+                <button
+                  type="button"
+                  onClick={() => inspectMetric('operating_profit', activePeriodRow?.period, 'Operating Profit (EBIT)')}
+                  className="text-left h-full bg-surface-container-lowest rounded-md border border-outline-variant/40 p-gutter-lg shadow-[0_2px_10px_-2px_rgba(15,41,66,0.05)] hover:border-accent/60 hover:shadow-[0_6px_20px_-4px_rgba(15,41,66,0.09)] transition-colors duration-state-change cursor-pointer flex flex-col justify-between gap-gutter-md"
+                >
+                  <header className="w-full flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-lg text-on-surface-variant">Operating Profit (EBIT)</span>
+                    <span className="inline-flex items-center gap-1 px-gutter-sm py-0.5 rounded-full bg-accent-container text-on-accent-container font-mono text-mono-sm">
+                      <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                        fact_check
+                      </span>
+                      Margin {activePeriodRow?.profit_margin !== null && activePeriodRow?.profit_margin !== undefined ? `${activePeriodRow.profit_margin}%` : '—'}
+                    </span>
+                  </header>
+                  <div className="w-full flex items-end justify-between gap-gutter-md">
+                    <div>
+                      <p className="font-mono text-mono-lg text-on-surface tabular-nums">
+                        {histLoading ? '…' : activePeriodRow ? formatCurrencyCompact(activePeriodRow.operating_profit) : '—'}
+                      </p>
+                      <p className="font-mono text-mono-sm text-success tabular-nums mt-1">
+                        {ebitDelta ?? 'Click to verify ledger line'}
+                      </p>
+                    </div>
+                    <svg className="w-24 h-10 text-primary shrink-0" viewBox="0 0 96 40" fill="none" aria-hidden="true">
+                      <polyline points="2,30 22,26 42,22 62,24 80,12 94,9" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                      <circle cx="94" cy="9" r="3" fill="#9D4300" />
+                    </svg>
+                  </div>
+                </button>
+
+                {/* Net Income / Cash */}
+                <button
+                  type="button"
+                  onClick={() => inspectMetric('profit', activePeriodRow?.period, 'Net Income')}
+                  className="text-left h-full bg-surface-container-lowest rounded-md border border-outline-variant/40 p-gutter-lg shadow-[0_2px_10px_-2px_rgba(15,41,66,0.05)] hover:border-accent/60 hover:shadow-[0_6px_20px_-4px_rgba(15,41,66,0.09)] transition-colors duration-state-change cursor-pointer flex flex-col justify-between gap-gutter-md"
+                >
+                  <header className="w-full flex items-center justify-between gap-gutter-sm">
+                    <span className="font-label text-label-lg text-on-surface-variant">Net Income</span>
+                    <span className="inline-flex items-center gap-1 px-gutter-sm py-0.5 rounded-full bg-accent-container text-on-accent-container font-mono text-mono-sm">
+                      <span className="material-symbols-outlined text-[14px]" aria-hidden="true">
+                        fact_check
+                      </span>
+                      Cash {activePeriodRow ? formatCurrencyCompact(activePeriodRow.cash) : '—'}
+                    </span>
+                  </header>
+                  <div className="w-full flex items-end justify-between gap-gutter-md">
+                    <div>
+                      <p className="font-mono text-mono-lg text-on-surface tabular-nums">
+                        {histLoading ? '…' : activePeriodRow ? formatCurrencyCompact(activePeriodRow.profit) : '—'}
+                      </p>
+                      <p className="font-mono text-mono-sm text-success tabular-nums mt-1">
+                        {cashDelta ?? `D/E: ${activePeriodRow?.debt_to_equity !== null && activePeriodRow?.debt_to_equity !== undefined ? `${activePeriodRow.debt_to_equity}x` : '—'}`}
+                      </p>
+                    </div>
+                    <svg className="w-24 h-10 text-primary shrink-0" viewBox="0 0 96 40" fill="none" aria-hidden="true">
+                      <polyline points="2,32 22,33 42,24 62,21 80,16 94,10" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                      <circle cx="94" cy="10" r="3" fill="#9D4300" />
+                    </svg>
+                  </div>
+                </button>
+              </section>
+
+              {/* Main 12-Column Split: Historical Chart (8 cols) + Provenance Shortcuts (4 cols) */}
+              <section className="grid grid-cols-1 lg:grid-cols-12 gap-gutter-lg items-stretch">
+                <article className="lg:col-span-8 bg-surface-container-lowest rounded-md border border-outline-variant/40 p-gutter-lg shadow-[0_2px_10px_-2px_rgba(15,41,66,0.05)] flex flex-col justify-between gap-gutter-md min-w-0">
+                  <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-gutter-md">
+                    <div>
+                      <h2 className="font-headline text-headline-md text-on-surface">Historical Financial Performance</h2>
+                      <p className="font-body text-body-sm text-on-surface-variant">
+                        {selectedEntity} · Extracted Period Series
+                      </p>
+                    </div>
+
+                    <div role="tablist" aria-label="Chart metric view" className="inline-flex rounded bg-surface-container-low p-1 border border-outline-variant/40 self-start">
+                      {[
+                        { key: 'revenue', label: 'Revenue & EBIT' },
+                        { key: 'profit', label: 'Net Income & Cash' },
+                        { key: 'margin', label: 'Margin %' },
+                      ].map((tab) => (
+                        <button
+                          key={tab.key}
+                          type="button"
+                          role="tab"
+                          aria-selected={chartTab === tab.key}
+                          onClick={() => {
+                            FinovaXAudio.playClick()
+                            setChartTab(tab.key as ChartTab)
+                          }}
+                          className={`px-gutter-sm py-1 rounded font-label text-label-sm cursor-pointer transition-colors ${
+                            chartTab === tab.key
+                              ? 'bg-surface-container-lowest text-primary shadow-sm'
+                              : 'text-on-surface-variant hover:text-on-surface'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  </header>
+
+                  <div className="w-full h-64 min-w-0">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <ComposedChart data={filteredPeriods} margin={{ top: 10, right: 16, left: 0, bottom: 0 }}>
+                        <CartesianGrid stroke="#D3E5F1" strokeDasharray="3 3" vertical={false} />
+                        <XAxis dataKey="period" tick={{ fill: '#3F484E', fontSize: 12 }} />
+                        <YAxis
+                          tick={{ fill: '#3F484E', fontSize: 11 }}
+                          tickFormatter={(val: number) =>
+                            chartTab === 'margin' ? `${val}%` : formatCurrencyCompact(val)
+                          }
+                        />
+                        <Tooltip
+                          formatter={(value: number, name: string) =>
+                            chartTab === 'margin' ? [`${value}%`, name] : [formatCurrencyCompact(value), name]
+                          }
+                        />
+                        {chartTab === 'revenue' && (
+                          <>
+                            <Bar dataKey="revenue" name="Total Revenue" fill="#005372" radius={[4, 4, 0, 0]} />
+                            <Line type="monotone" dataKey="operating_profit" name="Operating Profit" stroke="#9D4300" strokeWidth={2.5} dot={{ r: 4 }} />
+                          </>
+                        )}
+                        {chartTab === 'profit' && (
+                          <>
+                            <Bar dataKey="profit" name="Net Income" fill="#026E27" radius={[4, 4, 0, 0]} />
+                            <Line type="monotone" dataKey="cash" name="Cash & Equivalents" stroke="#005372" strokeWidth={2.5} dot={{ r: 4 }} />
+                          </>
+                        )}
+                        {chartTab === 'margin' && (
+                          <Line type="monotone" dataKey="profit_margin" name="Net Profit Margin (%)" stroke="#9D4300" strokeWidth={2.5} dot={{ r: 4 }} />
+                        )}
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  </div>
+                </article>
+
+                {/* Balance Sheet & Ratio Provenance Card */}
+                <article className="lg:col-span-4 bg-surface-container-lowest rounded-md border border-outline-variant/40 p-gutter-lg shadow-[0_2px_10px_-2px_rgba(15,41,66,0.05)] flex flex-col justify-between gap-gutter-md">
+                  <header className="flex items-center justify-between gap-gutter-sm">
+                    <div className="min-w-0">
+                      <h2 className="font-headline text-headline-md text-on-surface">Verified Ratio Provenance</h2>
+                      <p className="font-body text-body-sm text-on-surface-variant">
+                        Active period: {activePeriodRow?.period || '—'}
+                      </p>
+                    </div>
+                    <span className="shrink-0 inline-flex items-center px-gutter-sm py-gutter-xs rounded-full bg-success-container text-on-success-container font-label text-label-sm">
+                      Deterministic
+                    </span>
+                  </header>
+
+                  <div className="flex flex-col divide-y divide-outline-variant/30">
+                    {[
+                      {
+                        metric: 'profit_margin',
+                        label: 'Net Profit Margin',
+                        sub: 'Derived: Net Income / Revenue',
+                        val: activePeriodRow?.profit_margin !== null && activePeriodRow?.profit_margin !== undefined ? `${activePeriodRow.profit_margin}%` : '—',
+                      },
+                      {
+                        metric: 'debt_to_equity',
+                        label: 'Debt-to-Equity Ratio',
+                        sub: 'Derived: Total Debt / Equity',
+                        val: activePeriodRow?.debt_to_equity !== null && activePeriodRow?.debt_to_equity !== undefined ? `${activePeriodRow.debt_to_equity}x` : '—',
+                      },
+                      {
+                        metric: 'total_assets',
+                        label: 'Total Assets',
+                        sub: 'Balance sheet line item',
+                        val: activePeriodRow ? formatCurrencyCompact(activePeriodRow.total_assets) : '—',
+                      },
+                      {
+                        metric: 'total_liabilities',
+                        label: 'Total Liabilities',
+                        sub: 'Balance sheet line item',
+                        val: activePeriodRow ? formatCurrencyCompact(activePeriodRow.total_liabilities) : '—',
+                      },
+                    ].map((row) => (
+                      <button
+                        key={row.metric}
+                        type="button"
+                        onClick={() => inspectMetric(row.metric, activePeriodRow?.period, row.label)}
+                        className="py-gutter-sm text-left hover:bg-surface-container-low/60 px-gutter-sm -mx-gutter-sm rounded transition-colors duration-state-change cursor-pointer flex items-center justify-between gap-gutter-sm"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-label text-label-lg text-on-surface truncate">{row.label}</p>
+                          <p className="font-body text-body-sm text-on-surface-variant truncate">{row.sub}</p>
+                        </div>
+                        <span className="font-mono text-mono-sm text-accent shrink-0 tabular-nums">{row.val}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <footer className="pt-gutter-sm border-t border-outline-variant/30 flex items-center justify-between">
+                    <span className="font-body text-body-sm text-on-surface-variant">Click any line to inspect SHA-256 hash</span>
+                    <button
+                      type="button"
+                      onClick={() => inspectMetric('revenue', activePeriodRow?.period, 'Total Revenue')}
+                      className="inline-flex items-center gap-gutter-xs font-label text-label-lg text-accent hover:text-on-accent-container cursor-pointer"
                     >
-                      <td className="py-3 px-3 font-semibold text-white">{row.period}</td>
-                      <td className="py-3 px-3 text-right">
-                        <button
-                          onClick={() => openAudit(selectedEntity, row.period, 'revenue', 'Total Revenue', formatCurrency(row.revenue))}
-                          className="font-bold text-accent-cyan hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-cyan/50 px-2 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end"
-                          title={`Click to inspect source snippet for ${row.period} Total Revenue`}
-                        >
-                          {formatCurrency(row.revenue)}
-                        </button>
-                      </td>
-                      <td className="py-3 px-3 text-right">
-                        <button
-                          onClick={() => openAudit(selectedEntity, row.period, 'gross_profit', 'Gross Profit', formatCurrency(row.gross_profit))}
-                          className="text-fv-primary hover:text-accent-cyan hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-cyan/50 px-2 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end"
-                          title={`Click to inspect source snippet for ${row.period} Gross Profit`}
-                        >
-                          {formatCurrency(row.gross_profit)}
-                        </button>
-                      </td>
-                      <td className="py-3 px-3 text-right">
-                        <button
-                          onClick={() => openAudit(selectedEntity, row.period, 'expenses', 'Operating Expenses', formatCurrency(row.expenses))}
-                          className="text-fv-secondary hover:text-accent-cyan hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-cyan/50 px-2 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end"
-                          title={`Click to inspect source snippet for ${row.period} Operating Expenses`}
-                        >
-                          {formatCurrency(row.expenses)}
-                        </button>
-                      </td>
-                      <td className="py-3 px-3 text-right">
-                        <button
-                          onClick={() => openAudit(selectedEntity, row.period, 'operating_profit', 'Operating Profit (EBIT)', formatCurrency(row.operating_profit))}
-                          className="text-warning hover:text-accent-cyan hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-cyan/50 px-2 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end font-semibold"
-                          title={`Click to inspect source snippet for ${row.period} Operating Profit`}
-                        >
-                          {formatCurrency(row.operating_profit)}
-                        </button>
-                      </td>
-                      <td className="py-3 px-3 text-right">
-                        <button
-                          onClick={() => openAudit(selectedEntity, row.period, 'profit', 'Net Income', formatCurrency(row.profit))}
-                          className={cn(
-                            'font-bold px-2 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-cyan/50',
-                            row.profit >= 0 ? 'text-accent-emerald' : 'text-negative'
-                          )}
-                          title={`Click to inspect source snippet for ${row.period} Net Income`}
-                        >
-                          {formatCurrency(row.profit)}
-                        </button>
-                      </td>
-                      <td className="py-3 px-3 text-right">
-                        <button
-                          onClick={() => openAudit(selectedEntity, row.period, 'total_assets', 'Total Assets', formatCurrency(row.total_assets))}
-                          className="text-fv-primary hover:text-accent-cyan hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-cyan/50 px-2 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end"
-                          title={`Click to inspect source snippet for ${row.period} Total Assets`}
-                        >
-                          {formatCurrency(row.total_assets)}
-                        </button>
-                      </td>
-                      <td className="py-3 px-3 text-right">
-                        <button
-                          onClick={() => openAudit(selectedEntity, row.period, 'total_debt', 'Total Debt', formatCurrency(row.total_debt))}
-                          className="text-negative hover:text-accent-cyan hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-cyan/50 px-2 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end font-semibold"
-                          title={`Click to inspect source snippet for ${row.period} Total Debt`}
-                        >
-                          {formatCurrency(row.total_debt)}
-                        </button>
-                      </td>
-                      <td className="py-3 px-3 text-right">
-                        <button
-                          onClick={() => openAudit(selectedEntity, row.period, 'profit_margin', 'Net Profit Margin', `${row.profit_margin}%`)}
-                          className={cn(
-                            'px-2 py-0.5 rounded text-[10px] font-semibold transition-all inline-flex items-center gap-1 cursor-pointer hover:ring-1 hover:ring-accent-cyan/50',
-                            row.profit_margin >= 10
-                              ? 'bg-positive/10 text-positive hover:bg-positive/20'
-                              : row.profit_margin > 0
-                              ? 'bg-warning/10 text-warning hover:bg-warning/20'
-                              : 'bg-negative/10 text-negative hover:bg-negative/20'
-                          )}
-                          title={`Click to inspect formula & source components for ${row.period} Net Margin`}
-                        >
-                          {row.profit_margin}%
-                        </button>
-                      </td>
-                      <td className="py-3 px-3 text-right">
-                        <button
-                          onClick={() => openAudit(selectedEntity, row.period, 'debt_to_equity', 'Debt-to-Equity Ratio', `${row.debt_to_equity}x`)}
-                          className="text-fv-secondary hover:text-accent-cyan hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-cyan/50 px-2 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end font-mono"
-                          title={`Click to inspect formula & balance sheet components for ${row.period} Debt / Equity`}
-                        >
-                          {row.debt_to_equity}x
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      ) : (
-        /* Comparative Side-by-Side Visualizations */
-        <div className="space-y-6">
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Comparative Chart 1: Revenue Trajectory Comparison */}
-            <div className="card p-6">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider flex items-center gap-2">
-                    <BarChart3 className="w-4 h-4 text-accent-cyan" /> Comparative Revenue Trajectory
-                  </h3>
-                  <p className="text-[11px] text-fv-muted mt-0.5">
-                    Top-line benchmark: <span className="text-accent-cyan">{selectedEntity}</span> vs <span className="text-accent-emerald">{activePeer}</span>
-                  </p>
-                </div>
-              </div>
-              <div className="h-[280px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <BarChart data={comparativeChartData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                    <XAxis
-                      dataKey="period"
-                      stroke="rgba(255,255,255,0.2)"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                      dy={10}
-                    />
-                    <YAxis
-                      stroke="rgba(255,255,255,0.2)"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(val) => formatCurrency(val)}
-                    />
-                    <Tooltip content={<CustomChartTooltip />} cursor={false} />
-                    <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '16px' }} />
-                    <Bar
-                      dataKey="primaryRev"
-                      name={`${selectedEntity} Revenue`}
-                      fill="#4CC9F0"
-                      radius={[4, 4, 0, 0]}
-                      maxBarSize={32}
-                    />
-                    <Bar
-                      dataKey="peerRev"
-                      name={`${activePeer} Revenue`}
-                      fill="#10B981"
-                      radius={[4, 4, 0, 0]}
-                      maxBarSize={32}
-                    />
-                  </BarChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
+                      <span>Inspect</span>
+                      <span className="material-symbols-outlined text-[16px]" aria-hidden="true">
+                        arrow_forward
+                      </span>
+                    </button>
+                  </footer>
+                </article>
+              </section>
 
-            {/* Comparative Chart 2: Net Profit Margin (%) Comparison */}
-            <div className="card p-6">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider flex items-center gap-2">
-                    <Activity className="w-4 h-4 text-accent-emerald" /> Net Profit Margin Comparison (%)
-                  </h3>
-                  <p className="text-[11px] text-fv-muted mt-0.5">
-                    Operational profitability resilience comparison across periods
-                  </p>
-                </div>
-              </div>
-              <div className="h-[280px] w-full">
-                <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart data={comparativeChartData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="colorPrimMargin" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#4CC9F0" stopOpacity={0.3} />
-                        <stop offset="95%" stopColor="#4CC9F0" stopOpacity={0.0} />
-                      </linearGradient>
-                      <linearGradient id="colorPeerMargin" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="5%" stopColor="#10B981" stopOpacity={0.3} />
-                        <stop offset="95%" stopColor="#10B981" stopOpacity={0.0} />
-                      </linearGradient>
-                    </defs>
-                    <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                    <XAxis
-                      dataKey="period"
-                      stroke="rgba(255,255,255,0.2)"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                      dy={10}
-                    />
-                    <YAxis
-                      stroke="rgba(255,255,255,0.2)"
-                      fontSize={11}
-                      tickLine={false}
-                      axisLine={false}
-                      tickFormatter={(val) => `${val}%`}
-                    />
-                    <Tooltip content={<CustomChartTooltip />} cursor={{ stroke: 'rgba(255,255,255,0.15)', strokeDasharray: '3 3' }} />
-                    <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '16px' }} />
-                    <Area
-                      type="monotone"
-                      dataKey="primaryMargin"
-                      name={`${selectedEntity} Margin (%)`}
-                      stroke="#4CC9F0"
-                      strokeWidth={2.5}
-                      fillOpacity={1}
-                      fill="url(#colorPrimMargin)"
-                    />
-                    <Area
-                      type="monotone"
-                      dataKey="peerMargin"
-                      name={`${activePeer} Margin (%)`}
-                      stroke="#10B981"
-                      strokeWidth={2.5}
-                      fillOpacity={1}
-                      fill="url(#colorPeerMargin)"
-                    />
-                  </AreaChart>
-                </ResponsiveContainer>
-              </div>
-            </div>
-          </div>
-
-          {/* Comparative Capital & Debt Footprint */}
-          <div className="card p-6">
-            <div className="flex items-center justify-between mb-6">
-              <div>
-                <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider flex items-center gap-2">
-                  <Layers className="w-4 h-4 text-accent-indigo" /> Total Debt Obligations Comparison
-                </h3>
-                <p className="text-[11px] text-fv-muted mt-0.5">
-                  Solvency risk: <span className="text-accent-cyan">{selectedEntity}</span> debt vs <span className="text-accent-emerald">{activePeer}</span> debt
-                </p>
-              </div>
-            </div>
-            <div className="h-[280px] w-full">
-              <ResponsiveContainer width="100%" height="100%">
-                <BarChart data={comparativeChartData} margin={{ top: 10, right: 10, left: -10, bottom: 0 }}>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(255,255,255,0.05)" vertical={false} />
-                  <XAxis
-                    dataKey="period"
-                    stroke="rgba(255,255,255,0.2)"
-                    fontSize={11}
-                    tickLine={false}
-                    axisLine={false}
-                    dy={10}
-                  />
-                  <YAxis
-                    stroke="rgba(255,255,255,0.2)"
-                    fontSize={11}
-                    tickLine={false}
-                    axisLine={false}
-                    tickFormatter={(val) => formatCurrency(val)}
-                  />
-                  <Tooltip content={<CustomChartTooltip />} cursor={false} />
-                  <Legend iconType="circle" wrapperStyle={{ fontSize: '11px', paddingTop: '16px' }} />
-                  <Bar
-                    dataKey="primaryDebt"
-                    name={`${selectedEntity} Total Debt`}
-                    fill="#F5627A"
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={32}
-                  />
-                  <Bar
-                    dataKey="peerDebt"
-                    name={`${activePeer} Total Debt`}
-                    fill="#A78BFA"
-                    radius={[4, 4, 0, 0]}
-                    maxBarSize={32}
-                  />
-                </BarChart>
-              </ResponsiveContainer>
-            </div>
-          </div>
-
-          {/* Side-by-Side Comparative Ledger Table */}
-          <div className="card p-6">
-            <div className="flex items-center justify-between mb-4">
-              <div>
-                <h3 className="text-[13px] font-semibold text-fv-primary uppercase tracking-wider">
-                  Side-by-Side Peer Performance Benchmark
-                </h3>
-                <p className="text-[11px] text-fv-muted mt-0.5">
-                  Comparative matrix matching periods between {selectedEntity} and {activePeer}
-                </p>
-              </div>
-              <span className="badge-positive text-[10px] px-2 py-0.5 rounded font-mono">
-                {allPeriods.length} Periods Analyzed
-              </span>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-white/[0.08] text-fv-muted uppercase font-semibold text-[10px] tracking-wider">
-                    <th className="py-3 px-3">Period</th>
-                    <th className="py-3 px-3 text-right text-accent-cyan font-bold">{selectedEntity} Rev</th>
-                    <th className="py-3 px-3 text-right text-accent-emerald font-bold">{activePeer} Rev</th>
-                    <th className="py-3 px-3 text-right text-accent-cyan font-bold">{selectedEntity} Profit</th>
-                    <th className="py-3 px-3 text-right text-accent-emerald font-bold">{activePeer} Profit</th>
-                    <th className="py-3 px-3 text-right text-accent-cyan font-bold">{selectedEntity} Margin</th>
-                    <th className="py-3 px-3 text-right text-accent-emerald font-bold">{activePeer} Margin</th>
-                    <th className="py-3 px-3 text-right text-accent-cyan font-bold">{selectedEntity} D/E</th>
-                    <th className="py-3 px-3 text-right text-accent-emerald font-bold">{activePeer} D/E</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-white/[0.04] font-mono">
-                  {allPeriods.map((periodKey) => {
-                    const row = historical.find((x) => x.period === periodKey)
-                    const peer = compareHistorical.find((c) => c.period === periodKey)
-                    return (
-                      <tr key={periodKey} className="hover:bg-white/[0.02] transition-colors">
-                        <td className="py-3 px-3 font-semibold text-white">{periodKey}</td>
-                        <td className="py-3 px-3 text-right">
-                          {row ? (
-                            <button
-                              onClick={() => openAudit(selectedEntity, periodKey, 'revenue', 'Total Revenue', formatCurrency(row.revenue))}
-                              className="font-bold text-accent-cyan hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-cyan/50 px-1.5 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end"
-                              title={`Inspect source for ${selectedEntity} ${periodKey} Revenue`}
-                            >
-                              {formatCurrency(row.revenue)}
-                            </button>
-                          ) : '-'}
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          {peer ? (
-                            <button
-                              onClick={() => openAudit(activePeer, periodKey, 'revenue', 'Total Revenue', formatCurrency(peer.revenue))}
-                              className="font-bold text-accent-emerald hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-emerald/50 px-1.5 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end"
-                              title={`Inspect source for ${activePeer} ${periodKey} Revenue`}
-                            >
-                              {formatCurrency(peer.revenue)}
-                            </button>
-                          ) : '-'}
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          {row ? (
-                            <button
-                              onClick={() => openAudit(selectedEntity, periodKey, 'profit', 'Net Income', formatCurrency(row.profit))}
-                              className="text-white hover:text-accent-cyan hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-cyan/50 px-1.5 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end"
-                              title={`Inspect source for ${selectedEntity} ${periodKey} Profit`}
-                            >
-                              {formatCurrency(row.profit)}
-                            </button>
-                          ) : '-'}
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          {peer ? (
-                            <button
-                              onClick={() => openAudit(activePeer, periodKey, 'profit', 'Net Income', formatCurrency(peer.profit))}
-                              className="text-white hover:text-accent-emerald hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-emerald/50 px-1.5 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end"
-                              title={`Inspect source for ${activePeer} ${periodKey} Profit`}
-                            >
-                              {formatCurrency(peer.profit)}
-                            </button>
-                          ) : '-'}
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          {row ? (
-                            <button
-                              onClick={() => openAudit(selectedEntity, periodKey, 'profit_margin', 'Net Profit Margin', `${row.profit_margin}%`)}
-                              className="text-accent-cyan hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-cyan/50 px-1.5 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end"
-                              title={`Inspect formula & source for ${selectedEntity} ${periodKey} Margin`}
-                            >
-                              {row.profit_margin}%
-                            </button>
-                          ) : '-'}
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          {peer ? (
-                            <button
-                              onClick={() => openAudit(activePeer, periodKey, 'profit_margin', 'Net Profit Margin', `${peer.profit_margin}%`)}
-                              className="text-accent-emerald hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-emerald/50 px-1.5 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end"
-                              title={`Inspect formula & source for ${activePeer} ${periodKey} Margin`}
-                            >
-                              {peer.profit_margin}%
-                            </button>
-                          ) : '-'}
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          {row ? (
-                            <button
-                              onClick={() => openAudit(selectedEntity, periodKey, 'debt_to_equity', 'Debt-to-Equity Ratio', `${row.debt_to_equity}x`)}
-                              className="text-warning hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-cyan/50 px-1.5 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end"
-                              title={`Inspect formula & source for ${selectedEntity} ${periodKey} Debt / Equity`}
-                            >
-                              {row.debt_to_equity}x
-                            </button>
-                          ) : '-'}
-                        </td>
-                        <td className="py-3 px-3 text-right">
-                          {peer ? (
-                            <button
-                              onClick={() => openAudit(activePeer, periodKey, 'debt_to_equity', 'Debt-to-Equity Ratio', `${peer.debt_to_equity}x`)}
-                              className="text-positive hover:bg-white/[0.08] hover:ring-1 hover:ring-accent-emerald/50 px-1.5 py-0.5 rounded transition-all inline-flex items-center gap-1 cursor-pointer text-right justify-end"
-                              title={`Inspect formula & source for ${activePeer} ${periodKey} Debt / Equity`}
-                            >
-                              {peer.debt_to_equity}x
-                            </button>
-                          ) : '-'}
-                        </td>
+              {/* Audited Statement Ledger Table */}
+              <section aria-label="Audited financial statement periods">
+                <div className="bg-surface-container-lowest rounded-md border border-outline-variant/40 shadow-[0_2px_10px_-2px_rgba(15,41,66,0.05)] overflow-x-auto">
+                  <div className="px-gutter-lg py-gutter-md border-b border-outline-variant/40 flex items-center justify-between gap-gutter-md">
+                    <div>
+                      <h2 className="font-headline text-headline-md text-on-surface">Audited Statement Ledger</h2>
+                      <p className="font-body text-body-sm text-on-surface-variant">
+                        Select any figure or Source Provenance link to verify extracted passages and audit hashes.
+                      </p>
+                    </div>
+                  </div>
+                  <table className="w-full text-left border-collapse min-w-[680px]">
+                    <thead className="bg-surface-container-low border-b border-outline-variant/50">
+                      <tr>
+                        <th scope="col" className="px-gutter-lg py-gutter-md font-label text-label-sm text-on-surface-variant uppercase tracking-wider">
+                          Period
+                        </th>
+                        <th scope="col" className="px-gutter-lg py-gutter-md font-label text-label-sm text-on-surface-variant uppercase tracking-wider text-right">
+                          Revenue
+                        </th>
+                        <th scope="col" className="px-gutter-lg py-gutter-md font-label text-label-sm text-on-surface-variant uppercase tracking-wider text-right">
+                          Operating Profit
+                        </th>
+                        <th scope="col" className="px-gutter-lg py-gutter-md font-label text-label-sm text-on-surface-variant uppercase tracking-wider text-right">
+                          Net Income
+                        </th>
+                        <th scope="col" className="px-gutter-lg py-gutter-md font-label text-label-sm text-on-surface-variant uppercase tracking-wider text-right">
+                          Profit Margin
+                        </th>
+                        <th scope="col" className="px-gutter-lg py-gutter-md font-label text-label-sm text-on-surface-variant uppercase tracking-wider">
+                          Source Provenance
+                        </th>
                       </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                    </thead>
+                    <tbody className="divide-y divide-outline-variant/30">
+                      {filteredPeriods.map((row) => (
+                        <tr key={row.period} className="hover:bg-surface-container-low/60 transition-colors duration-state-change">
+                          <td className="px-gutter-lg py-gutter-md font-mono text-mono-md text-on-surface font-medium">
+                            {row.period}
+                          </td>
+                          <td className="px-gutter-lg py-gutter-md font-mono text-mono-md text-on-surface text-right tabular-nums">
+                            {formatCurrencyCompact(row.revenue)}
+                          </td>
+                          <td className="px-gutter-lg py-gutter-md font-mono text-mono-md text-on-surface-variant text-right tabular-nums">
+                            {formatCurrencyCompact(row.operating_profit)}
+                          </td>
+                          <td className="px-gutter-lg py-gutter-md font-mono text-mono-md text-on-surface text-right tabular-nums">
+                            {formatCurrencyCompact(row.profit)}
+                          </td>
+                          <td className="px-gutter-lg py-gutter-md font-mono text-mono-md text-success text-right tabular-nums">
+                            {row.profit_margin !== null && row.profit_margin !== undefined ? `${row.profit_margin}%` : '—'}
+                          </td>
+                          <td className="px-gutter-lg py-gutter-md">
+                            <button
+                              type="button"
+                              onClick={() => inspectMetric('revenue', row.period, `Revenue · ${row.period}`)}
+                              className="font-mono text-mono-sm text-accent hover:underline cursor-pointer"
+                            >
+                              Verify Evidence →
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            </>
+          )}
         </div>
-      )}
+      </main>
 
-      {/* Slide-over Audit Evidence Inspector Modal */}
       <AuditEvidenceModal
-        target={auditTarget}
-        onClose={() => setAuditTarget(null)}
+        open={provOpen}
+        loading={provLoading}
+        error={provError}
+        evidence={provData}
+        metricTitle={provTitle}
+        onClose={() => setProvOpen(false)}
       />
     </div>
   )

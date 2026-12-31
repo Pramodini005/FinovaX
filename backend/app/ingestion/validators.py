@@ -86,24 +86,3 @@ def sanitize_filename(filename: str) -> str:
             detail="Invalid filename.",
         )
     return name
-
-
-def validate_file_content_bytes(content: bytes, extension: str) -> None:
-    """Validate magic bytes for known formats from already read bytes.
-
-    Raises HTTPException if the file appears corrupted.
-    """
-    if len(content) == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Empty file uploaded.",
-        )
-
-    # Check magic bytes for formats that have them
-    if extension in FILE_SIGNATURES:
-        signatures = FILE_SIGNATURES[extension]
-        if not any(content.startswith(sig) for sig in signatures):
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"File appears corrupted or is not a valid .{extension} file.",
-            )

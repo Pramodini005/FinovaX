@@ -28,6 +28,7 @@ UNIT_MULTIPLIERS: dict[str, Decimal] = {
     "billions":  Decimal("1000000000"),
     "billion":   Decimal("1000000000"),
     "bn":        Decimal("1000000000"),
+    "b":         Decimal("1000000000"),
     "thousands": Decimal("1000"),
     "thousand":  Decimal("1000"),
     "k":         Decimal("1000"),
@@ -42,9 +43,14 @@ PARENS_PATTERN = re.compile(r"^\(([^)]+)\)$")
 # Percentage
 PERCENT_PATTERN = re.compile(r"%\s*$")
 
-# Multiplier suffix in cell text: "1,234 Cr", "Amount_INR_Crores"
+# Multiplier suffix in cell text: "1,234 Cr", "10M", "$2.5B", "Amount_INR_Crores"
+# Group 1 handles unambiguous word/multi-char units anywhere in headers or values.
+# Group 2 requires a preceding digit for single-letter k/m/b so footnote markers
+# like "Note (b)" in headers are never misinterpreted as Billions.
 MULTIPLIER_SUFFIX_PATTERN = re.compile(
-    r"(?i)(?:^|[\s_(\[])(crores?|cr|lakhs?|lac|millions?|mn|billions?|bn|thousands?|k)(?:$|[\s_)\]])"
+    r"(?:^|[\s_(\[])(crores?|cr|lakhs?|lac|millions?|mn|billions?|bn|thousands?)(?:$|[\s_)\]])"
+    r"|(?<=\d)\s*(k|m|b)(?:$|[\s_)\]])",
+    re.IGNORECASE,
 )
 
 
@@ -101,9 +107,10 @@ def parse_numeric_value(
 
     mult_match = MULTIPLIER_SUFFIX_PATTERN.search(text)
     if mult_match:
-        suffix = mult_match.group(1).lower()
+        unit_tok = mult_match.group(1) or mult_match.group(2)
+        suffix = unit_tok.lower()
         multiplier = UNIT_MULTIPLIERS.get(suffix, Decimal("1"))
-        unit_label = mult_match.group(1)
+        unit_label = unit_tok
         text = MULTIPLIER_SUFFIX_PATTERN.sub("", text)
 
     # Apply unit_hint multiplier if provided and no suffix found
@@ -140,5 +147,5 @@ def detect_unit_from_header(header_text: str) -> Optional[str]:
     """
     m = MULTIPLIER_SUFFIX_PATTERN.search(header_text)
     if m:
-        return m.group(1)
+        return m.group(1) or m.group(2)
     return None

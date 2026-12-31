@@ -179,6 +179,7 @@ async def test_workflow_with_entity_aliases_and_multi_year(meridian_fy2024_recor
         period_labels=["FY2024", "FY2023"],
         document_ids=["doc-meridian-001"],
         financial_data=financial_data,
+        user_id="test-user-001",
     )
     assert res1["status"] in ("awaiting_approval", "completed")
     assert res1["entity_name"] == "Meridian Technologies"
@@ -190,6 +191,7 @@ async def test_workflow_with_entity_aliases_and_multi_year(meridian_fy2024_recor
         period_labels=["FY2024", "FY2023"],
         document_ids=["doc-meridian-001"],
         financial_data=financial_data,
+        user_id="test-user-001",
     )
     assert res2["status"] in ("awaiting_approval", "completed")
 
@@ -242,15 +244,19 @@ async def test_workflow_refuses_zero_financial_records():
 
     mock_db = AsyncMock()
 
-    # First execute call loads documents -> returns mock_doc
-    # Second execute call loads financial records -> returns empty list
+    # Execute 1: loads documents -> returns mock_doc
+    # Execute 2: batched financial record counts per document -> returns empty count
+    # Execute 3: loads financial records -> returns empty list
     mock_docs_res = MagicMock()
     mock_docs_res.scalars.return_value.all.return_value = [mock_doc]
+
+    mock_cnt_res = MagicMock()
+    mock_cnt_res.all.return_value = [("doc-empty-001", 0)]
 
     mock_recs_res = MagicMock()
     mock_recs_res.scalars.return_value.all.return_value = []
 
-    mock_db.execute.side_effect = [mock_docs_res, mock_recs_res]
+    mock_db.execute.side_effect = [mock_docs_res, mock_cnt_res, mock_recs_res]
 
     req = WorkflowStartRequest(
         query="Analyze Empty Corp",
@@ -284,10 +290,13 @@ async def test_preview_endpoint_structure_and_readiness():
     mock_docs_res = MagicMock()
     mock_docs_res.scalars.return_value.all.return_value = [mock_doc]
 
+    mock_cnt_res = MagicMock()
+    mock_cnt_res.all.return_value = [("doc-001", 1)]
+
     mock_recs_res = MagicMock()
     mock_recs_res.scalars.return_value.all.return_value = [mock_rec]
 
-    mock_db.execute.side_effect = [mock_docs_res, mock_recs_res]
+    mock_db.execute.side_effect = [mock_docs_res, mock_cnt_res, mock_recs_res]
 
     preview = await api_preview_workflow(
         document_ids=["doc-001"],

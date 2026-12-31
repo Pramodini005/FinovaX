@@ -157,7 +157,7 @@ async def specialist_agents_node(state: WorkflowState) -> dict:
             return [], None
 
     async def _run_compliance():
-        if "compliance_check" not in assigned:
+        if "compliance_check" not in assigned and "compliance" not in assigned:
             return [], None
         try:
             comp_agent = ComplianceAgent()
@@ -322,6 +322,42 @@ def build_financial_workflow() -> StateGraph:
     return graph
 
 
+def _normalize_financial_data(financial_data: Dict[str, List[Any]]) -> Dict[str, List[dict]]:
+    """Convert ExtractionResult or ORM objects in financial_data into msgpack-safe dicts."""
+    normalized: Dict[str, List[dict]] = {}
+    for period, records in (financial_data or {}).items():
+        clean_records: List[dict] = []
+        for rec in records or []:
+            if isinstance(rec, dict):
+                item = dict(rec)
+                if item.get("value") is not None and not isinstance(item["value"], (int, float, str)):
+                    item["value"] = float(item["value"])
+                clean_records.append(item)
+            elif hasattr(rec, "to_dict"):
+                d = rec.to_dict()
+                if d.get("value") is not None:
+                    d["value"] = float(d["value"])
+                clean_records.append(d)
+            else:
+                val = getattr(rec, "value", None)
+                clean_records.append({
+                    "id": str(getattr(rec, "id", "")),
+                    "document_id": str(getattr(rec, "document_id", "")),
+                    "entity_name": getattr(rec, "entity_name", ""),
+                    "period_label": getattr(rec, "period_label", str(period)),
+                    "field_name": getattr(rec, "field_name", ""),
+                    "value": float(val) if val is not None else None,
+                    "unit": getattr(rec, "unit", "USD"),
+                    "extraction_method": getattr(rec, "extraction_method", "unknown"),
+                    "confidence": float(getattr(rec, "confidence", 1.0) or 1.0),
+                    "source_page": getattr(rec, "source_page", None),
+                    "source_sheet": getattr(rec, "source_sheet", None),
+                    "source_row": getattr(rec, "source_row", None),
+                })
+        normalized[str(period)] = clean_records
+    return normalized
+
+
 async def start_workflow(
     query: str,
     entity_name: str,
@@ -347,6 +383,7 @@ async def start_workflow(
         raise ValueError("user_id is required to enforce tenant isolation in the workflow")
 
     wf_id = _generate_workflow_id()
+    safe_financial_data = _normalize_financial_data(financial_data)
     init_state: WorkflowState = {
         "workflow_id": wf_id,
         "user_id": user_id,
@@ -355,7 +392,7 @@ async def start_workflow(
         "entity_name": entity_name,
         "period_labels": period_labels,
         "document_ids": document_ids,
-        "financial_data": financial_data,
+        "financial_data": safe_financial_data,
         "steps_completed": [],
         "status": "running",
         "messages": [],

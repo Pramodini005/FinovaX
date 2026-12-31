@@ -31,7 +31,9 @@ export async function forgotPassword(data: ForgotPasswordRequest): Promise<Messa
 }
 
 export async function verifyResetToken(token: string): Promise<VerifyResetTokenResponse> {
-  const res = await apiClient.get<VerifyResetTokenResponse>(`/api/auth/verify-reset-token?token=${encodeURIComponent(token)}`)
+  const res = await apiClient.get<VerifyResetTokenResponse>(
+    `/api/auth/verify-reset-token?token=${encodeURIComponent(token)}`
+  )
   return res.data
 }
 

@@ -33,14 +33,13 @@ def calculate_confidence(findings: List[AgentFinding]) -> List[AgentFinding]:
             base_confidence = max(0.0, base_confidence - 0.7)
             
         # Adjust based on retrieval score of best evidence
+        # retriever.py stores cosine similarity in [0.0, 1.0] (higher is better).
         evidence = sf.get("supporting_evidence", [])
         if evidence:
-            # Assuming retrieval_score is cosine distance (lower is better) or similarity (higher is better)
-            # Our current ChromaDB setup returns cosine distance typically, where < 0.3 is very good.
-            best_score = min([e.get("retrieval_score", 1.0) for e in evidence])
-            if best_score < 0.2:
+            best_score = max(float(e.get("retrieval_score", 0.0)) for e in evidence)
+            if best_score >= 0.70:
                 base_confidence = min(1.0, base_confidence + 0.05)
-            elif best_score > 0.4:
+            elif best_score < 0.40:
                 base_confidence = max(0.0, base_confidence - 0.1)
         elif sf.get("finding_type") in ("risk", "compliance"):
             # If no evidence for a finding that needs it, penalty

@@ -256,12 +256,17 @@ def generate_executive_dossier_pdf(
     latest = historical_periods[-1] if historical_periods else {}
     prev = historical_periods[-2] if len(historical_periods) > 1 else None
 
-    rev = latest.get("revenue", 0)
-    net_inc = latest.get("profit", latest.get("net_income", 0))
-    assets = latest.get("total_assets", 0)
-    debt = latest.get("total_debt", 0)
-    margin = latest.get("profit_margin", (round(net_inc / rev * 100, 1) if rev > 0 else 0))
-    de_ratio = latest.get("debt_to_equity", (round(debt / latest.get("total_equity", 1), 2) if latest.get("total_equity", 0) > 0 else 0))
+    rev = latest.get("revenue")
+    net_inc = latest.get("profit") if latest.get("profit") is not None else latest.get("net_income")
+    assets = latest.get("total_assets")
+    debt = latest.get("total_debt")
+    equity = latest.get("total_equity")
+    margin = latest.get("profit_margin")
+    if margin is None and rev and net_inc is not None and rev > 0:
+        margin = round(net_inc / rev * 100, 1)
+    de_ratio = latest.get("debt_to_equity")
+    if de_ratio is None and debt is not None and equity and equity > 0:
+        de_ratio = round(debt / equity, 2)
 
     kpi_data = [
         [
@@ -274,9 +279,9 @@ def generate_executive_dossier_pdf(
         [
             Paragraph(_format_currency(rev), styles["MetricValue"]),
             Paragraph(_format_currency(net_inc), styles["MetricValue"]),
-            Paragraph(f"{margin:.1f}%", styles["MetricValue"]),
+            Paragraph(f"{margin:.1f}%" if margin is not None else "-", styles["MetricValue"]),
             Paragraph(_format_currency(assets), styles["MetricValue"]),
-            Paragraph(f"{de_ratio:.2f}x", styles["MetricValue"]),
+            Paragraph(f"{de_ratio:.2f}x" if de_ratio is not None else "-", styles["MetricValue"]),
         ],
     ]
 
@@ -299,13 +304,18 @@ def generate_executive_dossier_pdf(
     story.append(Paragraph("1. Executive Financial Trajectory & Solvency Analysis", styles["DossierSectionHeader"]))
 
     analysis_paragraphs = []
+    rev_num = rev or 0
+    net_inc_num = net_inc or 0
     if prev:
-        rev_growth = ((rev - prev.get("revenue", 0)) / prev.get("revenue", 1) * 100) if prev.get("revenue", 0) > 0 else 0
-        profit_growth = ((net_inc - prev.get("profit", prev.get("net_income", 0))) / abs(prev.get("profit", prev.get("net_income", 1)) or 1) * 100)
+        prev_rev = prev.get("revenue") or 0
+        prev_profit = prev.get("profit") if prev.get("profit") is not None else (prev.get("net_income") or 0)
+        rev_growth = ((rev_num - prev_rev) / prev_rev * 100) if prev_rev > 0 else 0
+        profit_growth = ((net_inc_num - prev_profit) / abs(prev_profit or 1) * 100) if prev_profit else 0
+        margin_txt = f"{margin:.1f}%" if margin is not None else "N/A"
         analysis_paragraphs.append(
             f"Over the trailing reporting cycle, <b>{entity_name}</b> generated <b>{_format_currency(rev)}</b> in top-line revenue, "
             f"representing a YoY trajectory of <b>{rev_growth:+.1f}%</b>. Net income closed at <b>{_format_currency(net_inc)}</b> "
-            f"({profit_growth:+.1f}% YoY shift), reflecting an effective net operating margin of <b>{margin:.1f}%</b>."
+            f"({profit_growth:+.1f}% YoY shift), reflecting an effective net operating margin of <b>{margin_txt}</b>."
         )
     else:
         analysis_paragraphs.append(
@@ -314,7 +324,11 @@ def generate_executive_dossier_pdf(
         )
 
     # Leverage commentary
-    if de_ratio > 2.5:
+    if de_ratio is None:
+        analysis_paragraphs.append(
+            "<b>Leverage Note:</b> Debt-to-Equity ratio is unavailable because debt or equity records were not present in this filing."
+        )
+    elif de_ratio > 2.5:
         analysis_paragraphs.append(
             f"<b>Risk Advisory (Elevated Leverage):</b> The company reports a Debt-to-Equity ratio of <b>{de_ratio:.2f}x</b> (Total Debt: {_format_currency(debt)}). "
             f"Leverage exceeds the conservative threshold (&lt;2.0x), indicating elevated debt servicing obligations relative to shareholder equity."
@@ -350,15 +364,17 @@ def generate_executive_dossier_pdf(
     ledger_rows = [ledger_header]
 
     for p in historical_periods:
-        r_rev = p.get("revenue", 0)
-        r_gross = p.get("gross_profit", 0)
-        r_exp = p.get("expenses", p.get("operating_expenses", 0))
-        r_op = p.get("operating_profit", 0)
-        r_net = p.get("profit", p.get("net_income", 0))
-        r_assets = p.get("total_assets", 0)
-        r_debt = p.get("total_debt", 0)
-        r_margin = p.get("profit_margin", (round(r_net / r_rev * 100, 1) if r_rev > 0 else 0))
-        r_de = p.get("debt_to_equity", 0)
+        r_rev = p.get("revenue")
+        r_gross = p.get("gross_profit")
+        r_exp = p.get("expenses") if p.get("expenses") is not None else p.get("operating_expenses")
+        r_op = p.get("operating_profit")
+        r_net = p.get("profit") if p.get("profit") is not None else p.get("net_income")
+        r_assets = p.get("total_assets")
+        r_debt = p.get("total_debt")
+        r_margin = p.get("profit_margin")
+        if r_margin is None and r_rev and r_net is not None and r_rev > 0:
+            r_margin = round(r_net / r_rev * 100, 1)
+        r_de = p.get("debt_to_equity")
 
         ledger_rows.append(
             [
@@ -370,8 +386,8 @@ def generate_executive_dossier_pdf(
                 Paragraph(_format_currency(r_net), styles["TableCellBold"]),
                 Paragraph(_format_currency(r_assets), styles["TableCell"]),
                 Paragraph(_format_currency(r_debt), styles["TableCell"]),
-                Paragraph(f"{r_margin:.1f}%", styles["TableCell"]),
-                Paragraph(f"{r_de:.2f}x", styles["TableCell"]),
+                Paragraph(f"{r_margin:.1f}%" if r_margin is not None else "-", styles["TableCell"]),
+                Paragraph(f"{r_de:.2f}x" if r_de is not None else "-", styles["TableCell"]),
             ]
         )
 

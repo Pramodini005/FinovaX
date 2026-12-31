@@ -3,11 +3,12 @@
 Evaluates financial ratios and evidence to identify risks.
 """
 
+import asyncio
 import logging
 from typing import List, Optional
 from pydantic import BaseModel, Field
 
-from app.core.llm_service import get_llm
+from app.core.llm_service import get_llm, safe_ainvoke_structured
 from app.workflows.state import AgentFinding
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ Instructions:
 """
 
         try:
-            response = await self.structured_llm.ainvoke(prompt)
+            response = await safe_ainvoke_structured(self.structured_llm, prompt, timeout=15.0)
             
             # Map LLM outputs to AgentFinding dicts
             import uuid

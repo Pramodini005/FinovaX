@@ -1,6 +1,4 @@
-// API TypeScript types matching backend Pydantic schemas exactly
-
-// ─── Auth ───────────────────────────────────────────────────────────────────
+// API TypeScript types matching backend Pydantic schemas accurately
 
 export interface UserResponse {
   id: string
@@ -8,7 +6,7 @@ export interface UserResponse {
   username: string
   full_name: string | null
   is_active: boolean
-  created_at: string
+  created_at?: string
 }
 
 export interface TokenResponse {
@@ -50,9 +48,6 @@ export interface MessageResponse {
   reset_url?: string | null
 }
 
-
-// ─── Documents ──────────────────────────────────────────────────────────────
-
 export type DocumentStatus = 'pending' | 'processing' | 'completed' | 'failed'
 
 export interface DocumentResponse {
@@ -75,8 +70,6 @@ export interface DocumentListResponse {
   total: number
 }
 
-// ─── Citations ──────────────────────────────────────────────────────────────
-
 export interface Citation {
   citation_id: string
   document_id: string
@@ -89,8 +82,6 @@ export interface Citation {
   passage_text: string
   retrieval_score: number
 }
-
-// ─── Chat ────────────────────────────────────────────────────────────────────
 
 export interface ChatRequest {
   query: string
@@ -124,9 +115,13 @@ export interface MessageItem {
   created_at: string | null
 }
 
-// ─── Workflows ───────────────────────────────────────────────────────────────
-
-export type WorkflowStatus = 'running' | 'awaiting_approval' | 'completed' | 'failed'
+export type WorkflowStatus =
+  | 'running'
+  | 'awaiting_approval'
+  | 'completed'
+  | 'failed'
+  | 'rejected'
+  | 'needs_revision'
 
 export interface WorkflowStartRequest {
   query: string
@@ -152,7 +147,7 @@ export interface WorkflowFinding {
   id: string
   title: string
   description: string
-  severity: 'low' | 'medium' | 'high' | 'critical'
+  severity: 'low' | 'medium' | 'high' | 'critical' | string
   citations: string[]
 }
 
@@ -167,6 +162,17 @@ export interface WorkflowExecutionLogEntry {
   message: string
 }
 
+export interface WorkflowListItem {
+  id: string
+  status: WorkflowStatus
+  query: string
+  entity_name?: string | null
+  period_labels: string[]
+  steps_completed: string[]
+  findings_count: number
+  created_at?: string | null
+}
+
 export interface WorkflowResponse {
   id: string
   status: WorkflowStatus
@@ -174,14 +180,12 @@ export interface WorkflowResponse {
   entity_name?: string | null
   steps_completed: string[]
   report_html: string | null
-  state_data?: Record<string, any> | null
+  state_data?: Record<string, unknown> | null
   created_at?: string | null
   findings: WorkflowFinding[]
   documents: WorkflowDocument[]
   execution_log: WorkflowExecutionLogEntry[]
 }
-
-// ─── Approvals ───────────────────────────────────────────────────────────────
 
 export type ApprovalStatus = 'PENDING' | 'APPROVED' | 'REJECTED' | 'NEEDS_REVISION'
 
@@ -192,12 +196,24 @@ export interface ApprovalResponse {
   reviewer_notes: string | null
 }
 
+export interface PendingFindingApproval {
+  id: string
+  approval_id?: string | null
+  workflow_id: string
+  entity_name?: string | null
+  agent_name?: string | null
+  title: string
+  description: string
+  severity: string
+  confidence: number
+  citations: string[]
+  created_at: string
+}
+
 export interface ApprovalActionRequest {
   action: ApprovalStatus
   reviewer_notes?: string
 }
-
-// ─── Reports ─────────────────────────────────────────────────────────────────
 
 export interface ReportResponse {
   id: string
@@ -208,18 +224,10 @@ export interface ReportResponse {
   period_label?: string | null
 }
 
-// ─── Analytics ───────────────────────────────────────────────────────────────
-
 export interface AnalyticsResponse {
   total_workflows: number
   total_documents: number
   total_findings: number
   pending_approvals: number
   status: string
-}
-
-// ─── API Errors ──────────────────────────────────────────────────────────────
-
-export interface ApiError {
-  detail: string | { msg: string; type: string }[]
 }
