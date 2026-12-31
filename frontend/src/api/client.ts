@@ -1,7 +1,18 @@
-import axios from 'axios'
+import axios, { type InternalAxiosRequestConfig } from 'axios'
 import { useAuthStore } from '@/store/authStore'
 
-const API_BASE = import.meta.env.VITE_API_URL ?? ''
+const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
+const IS_VERCEL_HOST =
+  typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app')
+
+// On Vercel, prefer same-origin `/api/*` rewrite (configured in vercel.json) so
+// friend/campus networks or ad-blockers that block `*.onrender.com` never trigger
+// cross-origin "Network Error", while still allowing direct fallback if needed.
+const API_BASE = IS_VERCEL_HOST ? '' : CONFIGURED_API_URL
+
+type RetryableConfig = InternalAxiosRequestConfig & {
+  _retried?: boolean
+}
 
 export const apiClient = axios.create({
   baseURL: API_BASE,
@@ -19,8 +30,36 @@ apiClient.interceptors.request.use((config) => {
 
 apiClient.interceptors.response.use(
   (response) => response,
-  (error) => {
+  async (error) => {
+    const config = error.config as RetryableConfig | undefined
     const status = error.response?.status
+
+    // Retry once on Render cold-start / proxy timeout / network glitch
+    if (config && !config._retried) {
+      const isNetworkOrGatewayError =
+        !error.response || status === 502 || status === 503 || status === 504 || status === 413
+      const isHealthPing = config.url?.includes('/api/health')
+
+      if (isNetworkOrGatewayError && !isHealthPing) {
+        config._retried = true
+
+        // If same-origin Vercel proxy returned 413 (large upload) or 504 (proxy timeout),
+        // retry directly against Render backend if URL is known.
+        if (
+          IS_VERCEL_HOST &&
+          (config.baseURL ?? '') === '' &&
+          (status === 413 || status === 504)
+        ) {
+          config.baseURL = CONFIGURED_API_URL || 'https://finovax-tn4h.onrender.com'
+          return apiClient.request(config)
+        }
+
+        // Wait briefly for Render cold-start wake-up, then retry same-origin
+        await new Promise((resolve) => setTimeout(resolve, 1500))
+        return apiClient.request(config)
+      }
+    }
+
     if (status === 401) {
       useAuthStore.getState().logout()
       const authPages = ['/login', '/register', '/forgot-password', '/reset-password']
