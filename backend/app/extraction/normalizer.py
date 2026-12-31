@@ -564,9 +564,9 @@ class FinancialDataNormalizer:
         extracted_fields = {r.field_name for r in reconciled}
         missing_fields = [f for f in CANONICAL_FIELDS if f not in extracted_fields]
 
-        # If key fields are missing, try LLM extraction on text
+        # Only run slow LLM fallback if deterministic extraction yielded fewer than 4 fields
         key_missing = [f for f in ["revenue", "net_income", "total_assets", "total_equity", "operating_profit", "total_debt"] if f not in extracted_fields]
-        if key_missing and full_text.strip():
+        if len(extracted_fields) < 4 and key_missing and full_text.strip():
             logger.info("Attempting LLM fallback for missing fields in DOCX: %s", key_missing)
             llm_results = await self.extract_from_text_llm(
                 text_content=full_text,
@@ -662,8 +662,9 @@ class FinancialDataNormalizer:
         extracted_fields = {r.field_name for r in reconciled}
         missing_fields = [f for f in CANONICAL_FIELDS if f not in extracted_fields]
 
+        # Only run slow LLM fallback if deterministic extraction yielded fewer than 4 fields
         key_missing = [f for f in ["revenue", "net_income", "total_assets", "total_equity", "operating_profit", "total_debt"] if f not in extracted_fields]
-        if key_missing and text_content.strip():
+        if len(extracted_fields) < 4 and key_missing and text_content.strip():
             logger.info("Attempting LLM extraction for missing fields: %s", key_missing)
             llm_results = await self.extract_from_text_llm(
                 text_content=text_content,
@@ -841,7 +842,7 @@ class FinancialDataNormalizer:
             f"If a metric is not found, omit it. Ensure the values are raw numbers (e.g. 1000000 instead of 1M). "
             f"Ignore currency symbols or commas in the values.\n"
             f"Respond ONLY with a valid JSON object where keys are the canonical fields and values are the extracted numbers.\n\n"
-            f"Text to analyze:\n{text_content[:20000]}"
+            f"Text to analyze:\n{text_content[:10000]}"
         )
         
         from app.core.config import settings
@@ -849,14 +850,13 @@ class FinancialDataNormalizer:
             logger.info("Skipping LLM unstructured extraction: no valid GOOGLE_API_KEY configured.")
             return []
 
-        import asyncio
         try:
             llm = get_llm()
             messages = [
                 SystemMessage(content="You are a precise financial extraction assistant. Output strictly JSON."),
                 HumanMessage(content=prompt)
             ]
-            response = await safe_ainvoke_structured(llm, messages, timeout=20.0)
+            response = await safe_ainvoke_structured(llm, messages, timeout=10.0)
             content = response.content.strip()
             
             if content.startswith("```json"):

@@ -4,6 +4,7 @@ Orchestrates the complete pipeline:
 validate → parse → clean → chunk → embed → store in ChromaDB + PostgreSQL.
 """
 
+import asyncio
 import gc
 import uuid
 import logging
@@ -79,9 +80,9 @@ async def process_document(
         await db.commit()
         await db.refresh(document)
 
-        # 1. Parse
+        # 1. Parse (offloaded to worker thread so event loop stays responsive)
         logger.info(f"Parsing document {document_id} ({extension})")
-        parsed = parse_document(file_path, extension)
+        parsed = await asyncio.to_thread(parse_document, file_path, extension)
         document.total_pages = parsed.total_pages
         
         # 1.5 Extract structured metadata and financial data
@@ -163,7 +164,7 @@ async def process_document(
             import pandas as pd
             from app.extraction.value_parser import detect_unit_from_header
             try:
-                df = pd.read_csv(file_path, keep_default_na=False)
+                df = await asyncio.to_thread(pd.read_csv, file_path, keep_default_na=False)
                 rows = df.to_dict(orient="records")
                 # Detect unit hint from column headers (e.g., "Amount (₹ in Crores)")
                 unit_hint = None
@@ -185,7 +186,7 @@ async def process_document(
         elif extension == "xlsx":
             import pandas as pd
             try:
-                sheets = pd.read_excel(file_path, sheet_name=None, header=None, keep_default_na=False)
+                sheets = await asyncio.to_thread(pd.read_excel, file_path, sheet_name=None, header=None, keep_default_na=False)
                 sheets_data = {s: df.values.tolist() for s, df in sheets.items()}
                 extracted_records = await normalizer.extract_from_excel(
                     sheets=sheets_data,
@@ -304,10 +305,10 @@ async def process_document(
 
         logger.info(f"Generated {len(all_chunks)} chunks for document {document_id}")
 
-        # 3. Generate embeddings
+        # 3. Generate embeddings (offloaded to worker thread)
         logger.info(f"Generating embeddings for {len(all_chunks)} chunks")
         chunk_texts = [c.content for c in all_chunks]
-        embeddings = generate_embeddings(chunk_texts)
+        embeddings = await asyncio.to_thread(generate_embeddings, chunk_texts)
 
         # 4. Prepare ChromaDB metadata and IDs
         chromadb_ids = []
@@ -353,9 +354,10 @@ async def process_document(
             )
             db_chunks.append(db_chunk)
 
-        # 5. Store in ChromaDB
+        # 5. Store in ChromaDB (offloaded to worker thread)
         logger.info(f"Storing {len(chromadb_ids)} chunks in ChromaDB")
-        upsert_chunks(
+        await asyncio.to_thread(
+            upsert_chunks,
             ids=chromadb_ids,
             embeddings=embeddings,
             documents=chunk_texts,

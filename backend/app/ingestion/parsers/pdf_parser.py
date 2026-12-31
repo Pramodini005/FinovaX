@@ -40,16 +40,17 @@ def parse_pdf(file_path: str) -> ParsedDocument:
             # Extract text
             text = page.get_text("text")
 
-            # Extract tables using PyMuPDF's table finder
+            # Extract tables using PyMuPDF's table finder only on pages with numeric content
             tables = []
-            try:
-                table_finder = page.find_tables()
-                for table in table_finder.tables:
-                    table_data = table.extract()
-                    if table_data and any(any(cell for cell in row) for row in table_data):
-                        tables.append(table_data)
-            except Exception as e:
-                logger.warning(f"Failed to extract tables on page {page_number}: {e}")
+            if sum(ch.isdigit() for ch in text) >= 8:
+                try:
+                    table_finder = page.find_tables()
+                    for table in table_finder.tables:
+                        table_data = table.extract()
+                        if table_data and any(any(cell for cell in row) for row in table_data):
+                            tables.append(table_data)
+                except Exception as e:
+                    logger.warning(f"Failed to extract tables on page {page_number}: {e}")
 
             if text.strip() or tables:
                 pages.append(ParsedPage(

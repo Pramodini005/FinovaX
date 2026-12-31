@@ -55,7 +55,7 @@ def _generate_gemini_embeddings(texts: list[str], dimensions: int = 384) -> list
     all_vectors: list[list[float]] = []
     batch_size = 100
 
-    with httpx.Client(timeout=60.0) as client:
+    with httpx.Client(timeout=20.0) as client:
         for start in range(0, len(texts), batch_size):
             batch = texts[start : start + batch_size]
             payload = {
@@ -117,7 +117,7 @@ def generate_embeddings(texts: list[str]) -> list[list[float]]:
         if _should_use_gemini_embeddings():
             return _generate_gemini_embeddings(texts, dimensions=384)
         model = get_embedding_model()
-        embeddings = model.encode(texts, show_progress_bar=False, convert_to_numpy=True)
+        embeddings = model.encode(texts, batch_size=32, show_progress_bar=False, convert_to_numpy=True)
         return embeddings.tolist()
     except Exception as e:
         logger.error(f"Embedding generation failed: {e}")
