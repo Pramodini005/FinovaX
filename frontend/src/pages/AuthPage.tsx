@@ -50,6 +50,7 @@ export function AuthPage() {
   const [resetTokenEmail, setResetTokenEmail] = useState<string | null>(null)
 
   const [loading, setLoading] = useState(false)
+  const [slowWake, setSlowWake] = useState(false)
   const [shake, setShake] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [successInfo, setSuccessInfo] = useState<{
@@ -66,6 +67,15 @@ export function AuthPage() {
     setErrorMsg(null)
     setSuccessInfo(null)
   }, [initialMode])
+
+  useEffect(() => {
+    if (!loading) {
+      setSlowWake(false)
+      return
+    }
+    const timer = window.setTimeout(() => setSlowWake(true), 3500)
+    return () => window.clearTimeout(timer)
+  }, [loading])
 
   useEffect(() => {
     if (tokenInStore && (mode === 'login' || mode === 'register')) {
@@ -577,6 +587,11 @@ export function AuthPage() {
                 </span>
                 <span>{loading ? 'Signing In…' : 'Sign In to Workspace'}</span>
               </button>
+              {slowWake && (
+                <p className="text-center font-body text-body-xs text-on-surface-variant animate-pulse">
+                  Waking cloud server from sleep — first visit takes ~15–25s…
+                </p>
+              )}
             </form>
           )}
 

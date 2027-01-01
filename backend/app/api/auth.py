@@ -1,5 +1,6 @@
 """Authentication API endpoints — register, login, forgot-password, reset-password, current user, logout."""
 
+import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
@@ -82,10 +83,11 @@ async def register(data: UserRegister, db: AsyncSession = Depends(get_db)):
             detail="Analyst ID is already assigned to another account"
         )
 
+    hashed_pw = await asyncio.to_thread(hash_password, data.password)
     user = User(
         email=clean_email,
         username=clean_username,
-        hashed_password=hash_password(data.password),
+        hashed_password=hashed_pw,
         full_name=data.full_name.strip() if data.full_name else None,
         is_active=True,
     )
@@ -116,7 +118,7 @@ async def login(data: UserLogin, db: AsyncSession = Depends(get_db)):
     # Prevent timing enumeration by verifying password even if user is missing
     dummy_hash = "$2b$12$1234567890123456789012345678901234567890123456789012"
     user_hash = user.hashed_password if user else dummy_hash
-    pwd_matches = verify_password(data.password, user_hash)
+    pwd_matches = await asyncio.to_thread(verify_password, data.password, user_hash)
 
     if not user or not pwd_matches:
         raise HTTPException(

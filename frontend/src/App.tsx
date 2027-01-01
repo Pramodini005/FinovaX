@@ -27,8 +27,12 @@ const queryClient = new QueryClient({
 
 export function App() {
   useEffect(() => {
-    // Silently pre-warm the backend on app open so Render free-tier sleep won't delay login.
-    apiClient.get('/api/health').catch(() => {})
+    // Pre-warm the backend on app open and keep it warm while an active tab is open
+    // so Render free-tier sleep doesn't add 15-30s cold-start delays on sign-in.
+    const ping = () => apiClient.get('/api/health').catch(() => {})
+    ping()
+    const timer = window.setInterval(ping, 10 * 60 * 1000)
+    return () => window.clearInterval(timer)
   }, [])
 
   return (
