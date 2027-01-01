@@ -1,4 +1,4 @@
-import apiClient from './client'
+import apiClient, { DIRECT_RENDER_URL, IS_VERCEL_HOST } from './client'
 import type {
   WorkflowStartRequest,
   WorkflowResponse,
@@ -28,7 +28,9 @@ export async function previewWorkflowData(
 }
 
 export async function startWorkflow(data: WorkflowStartRequest): Promise<WorkflowResponse> {
-  const res = await apiClient.post<WorkflowResponse>('/api/workflows/start', data)
+  const res = await apiClient.post<WorkflowResponse>('/api/workflows/start', data, {
+    ...(IS_VERCEL_HOST ? { baseURL: DIRECT_RENDER_URL } : {}),
+  })
   return res.data
 }
 

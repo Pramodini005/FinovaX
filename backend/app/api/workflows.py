@@ -455,18 +455,50 @@ async def api_start_workflow(
             }
         )
 
-    # 3. Allow text/narrative-only documents if they have completed chunks; block only truly empty/unprocessed selections
+    # 3. Recover extracted metrics from DocumentChunk text if previously uploaded without records,
+    #    and only block when documents have neither financial records nor processed chunks.
     total_records = sum(len(records) for records in financial_data.values())
     if total_records == 0:
         from app.models.document import DocumentChunk
-        chunk_cnt_res = await db.execute(
-            select(func.count(DocumentChunk.id)).where(DocumentChunk.document_id.in_(request.document_ids))
+        chunk_res = await db.execute(
+            select(DocumentChunk)
+            .where(DocumentChunk.document_id.in_(request.document_ids))
+            .order_by(DocumentChunk.chunk_index.asc())
         )
-        if (chunk_cnt_res.scalar() or 0) == 0:
+        chunks_for_docs = chunk_res.scalars().all()
+        if not chunks_for_docs:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="No extracted financial metrics or document chunks were found for the selected documents. Verify that document processing completed successfully."
             )
+
+        from app.extraction.normalizer import FinancialDataNormalizer
+        normalizer = FinancialDataNormalizer()
+        joined_text = "\n".join(c.content or "" for c in chunks_for_docs[:25])
+        recovered = await normalizer.extract_from_text(
+            text_content=joined_text,
+            document_id=request.document_ids[0],
+            entity_name=canonical_entity,
+            period_label=target_period,
+        )
+        for rec in recovered:
+            financial_data.setdefault(target_period, []).append(
+                {
+                    "document_id": str(rec.document_id),
+                    "entity_name": rec.entity_name,
+                    "period_label": target_period,
+                    "field_name": rec.field_name,
+                    "value": float(rec.value),
+                    "unit": rec.unit,
+                    "extraction_method": rec.extraction_method,
+                    "confidence": float(rec.confidence or 0.9),
+                    "source_page": rec.source_page,
+                    "source_sheet": rec.source_sheet,
+                    "source_row": rec.source_row,
+                }
+            )
+
+    effective_periods = [p for p, recs in financial_data.items() if recs] or list(request.period_labels)
 
     try:
         from app.workflows.financial_workflow import start_workflow
@@ -475,7 +507,7 @@ async def api_start_workflow(
         result = await start_workflow(
             query=request.query,
             entity_name=canonical_entity,
-            period_labels=request.period_labels,
+            period_labels=effective_periods,
             document_ids=request.document_ids,
             financial_data=financial_data,
             user_id=user_id,

@@ -1,8 +1,10 @@
-import apiClient from './client'
+import apiClient, { DIRECT_RENDER_URL, IS_VERCEL_HOST } from './client'
 import type { ChatRequest, ChatResponse, ConversationSummary, MessageItem } from '@/types/api'
 
 export async function sendChatQuery(data: ChatRequest): Promise<ChatResponse> {
-  const res = await apiClient.post<ChatResponse>('/api/chat/query', data)
+  const res = await apiClient.post<ChatResponse>('/api/chat/query', data, {
+    ...(IS_VERCEL_HOST ? { baseURL: DIRECT_RENDER_URL } : {}),
+  })
   return res.data
 }
 

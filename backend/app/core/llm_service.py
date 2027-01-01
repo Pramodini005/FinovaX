@@ -59,9 +59,14 @@ def _active_loop_id() -> int | None:
 
 
 def get_google_model_candidates() -> list[str]:
-    """Return ordered deduplicated Gemini models, prioritizing non-cooled-down models."""
+    """Return ordered deduplicated Gemini models, prioritizing reliable non-cooled-down models."""
     ordered: list[str] = []
-    for candidate in (settings.llm_model, *_GOOGLE_FALLBACK_MODELS):
+    configured = (settings.llm_model or "").strip()
+    # 'gemini-flash-latest' currently maps to a 20-RPD preview with a 2s internal retry sleep;
+    # prefer 'gemini-2.5-flash' first when configured is empty or the overloaded alias.
+    if configured and configured.lower() not in ("gemini-flash-latest", "gemini-1.5-pro"):
+        ordered.append(configured)
+    for candidate in (*_GOOGLE_FALLBACK_MODELS, configured):
         clean = (candidate or "").strip()
         if clean and clean not in ordered:
             ordered.append(clean)

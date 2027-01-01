@@ -194,9 +194,9 @@ class FinancialDataNormalizer:
                 row_count += 1
                 for orig_col, canon_field in alias_hits.items():
                     raw = str(row.get(orig_col, "")).strip()
-                    val = parse_numeric_value(raw, unit_hint)
-                    if val is not None:
-                        aggregated[canon_field] += float(val)
+                    parsed_val, _, _ = parse_numeric_value(raw, unit_hint)
+                    if parsed_val is not None:
+                        aggregated[canon_field] += float(parsed_val)
 
             if row_count > 0:
                 # Detect unit from column name (e.g. revenue_inr → inr)
@@ -682,24 +682,44 @@ class FinancialDataNormalizer:
         return reconciled
 
     def _extract_deterministic_lines(self, text: str) -> list[tuple[str, str]]:
-        """Extract candidate (label, raw_value) pairs from plain text using regex."""
+        """Extract candidate (label, raw_value) pairs from plain/PDF text using regex."""
         import re
         pairs = []
-        for line in text.split("\n"):
-            line = line.strip()
-            if not line or len(line) < 3:
+        val_pat = r"([$€£¥₹]?\s*[-+]?\(?[0-9][0-9,.]*\)?\s*(?:crores?|lakhs?|million|billion|thousand|mn|bn|cr|[KkMmBb%])?\b)"
+        lines = [ln.strip() for ln in text.split("\n")]
+        for idx, line in enumerate(lines):
+            if not line or len(line) < 2:
                 continue
 
-            # Standard key: value or key = value or key | value
-            m = re.match(r"^([A-Za-z\s&'/()-]{2,60}?)\s*[:=\t|]\s*([$€£¥]?\s*[-+]?\(?[0-9][0-9,.]*\)?\s*(?:[KkMmBb%]|million|billion|thousand)?\b)", line)
+            # 1. Explicit delimiter: key: value, key = value, key | value, key \t value
+            m = re.match(rf"^([A-Za-z][A-Za-z\s&'/().-]{{1,65}}?)\s*[:=\t|]\s*{val_pat}", line)
             if m:
                 pairs.append((m.group(1).strip(), m.group(2).strip()))
                 continue
 
-            # Inline phrases like: "Total Revenue reached $125,000,000" or "Gross Profit of $73,000,000"
-            m2 = re.search(r"\b([A-Za-z\s&'/()-]{3,50}?)\s+(?:reached|was|stood at|of|is)\s+([$€£¥]?\s*[-+]?\(?[0-9][0-9,.]*\)?\s*(?:million|billion|thousand|[KkMmBb])?\b)", line, re.IGNORECASE)
+            # 2. Space-aligned PDF columns: "Total Revenue     $125,000,000" (2+ spaces before number)
+            m_space = re.match(rf"^([A-Za-z][A-Za-z\s&'/().-]{{2,60}}?)\s{{2,}}{val_pat}", line)
+            if m_space:
+                pairs.append((m_space.group(1).strip(), m_space.group(2).strip()))
+                continue
+
+            # 3. Trailing space-separated metric at end of line: "Total Revenue $125,000,000"
+            m_tail = re.match(rf"^([A-Za-z][A-Za-z\s&'/()-]{{2,55}}?)\s+([$€£¥₹]\s*[-+]?\(?[0-9][0-9,.]*\)?(?:\s*(?:crores?|lakhs?|million|billion|thousand|mn|bn|cr|[KkMmBb]))?)$", line, re.IGNORECASE)
+            if m_tail:
+                pairs.append((m_tail.group(1).strip(), m_tail.group(2).strip()))
+                continue
+
+            # 4. Inline phrases: "Total Revenue reached $125,000,000" or "Gross Profit of $73M"
+            m2 = re.search(rf"\b([A-Za-z\s&'/()-]{{3,50}}?)\s+(?:reached|was|stood at|of|is|totaled)\s+{val_pat}", line, re.IGNORECASE)
             if m2:
                 pairs.append((m2.group(1).strip(), m2.group(2).strip()))
+                continue
+
+            # 5. Adjacent-line PDF table layout: label on line i, standalone numeric value on line i+1
+            if idx + 1 < len(lines) and re.fullmatch(r"[A-Za-z][A-Za-z\s&'/().-]{2,55}", line):
+                nxt = lines[idx + 1]
+                if re.fullmatch(val_pat, nxt, re.IGNORECASE) and any(ch.isdigit() for ch in nxt):
+                    pairs.append((line, nxt))
 
         return pairs
 
@@ -851,13 +871,27 @@ class FinancialDataNormalizer:
             return []
 
         try:
-            llm = get_llm()
+            import asyncio
+            from app.core.llm_service import get_google_model_candidates, record_llm_failure, clear_llm_cooldown
             messages = [
                 SystemMessage(content="You are a precise financial extraction assistant. Output strictly JSON."),
                 HumanMessage(content=prompt)
             ]
-            response = await safe_ainvoke_structured(llm, messages, timeout=10.0)
-            content = response.content.strip()
+            candidates = get_google_model_candidates() if settings.llm_provider.lower() == "google" else [settings.llm_model]
+            response = None
+            last_exc: Exception | None = None
+            for model_name in candidates:
+                try:
+                    llm = get_llm(model_name=model_name)
+                    response = await asyncio.wait_for(llm.ainvoke(messages), timeout=15.0)
+                    clear_llm_cooldown(model_name)
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    record_llm_failure(exc, model_name)
+            if response is None:
+                raise last_exc or RuntimeError("All LLM models failed for extraction")
+            content = (response.content if isinstance(response.content, str) else str(response.content)).strip()
             
             if content.startswith("```json"):
                 content = content[7:]

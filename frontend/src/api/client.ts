@@ -30,6 +30,7 @@ export function warmBackend(force = false): Promise<void> {
 
 type RetryableConfig = InternalAxiosRequestConfig & {
   _retried?: boolean
+  _retryCount?: number
 }
 
 export const apiClient = axios.create({
@@ -52,28 +53,25 @@ apiClient.interceptors.response.use(
     const config = error.config as RetryableConfig | undefined
     const status = error.response?.status
 
-    // Retry once on Render cold-start / proxy timeout / network glitch
-    if (config && !config._retried) {
+    // Retry up to 2 times on Render cold-start / proxy timeout / transient network glitch
+    const retryCount = config?._retryCount ?? (config?._retried ? 1 : 0)
+    if (config && retryCount < 2) {
       const isNetworkOrGatewayError =
         !error.response || status === 502 || status === 503 || status === 504 || status === 413
       const isHealthPing = config.url?.includes('/api/health')
 
       if (isNetworkOrGatewayError && !isHealthPing) {
+        config._retryCount = retryCount + 1
         config._retried = true
 
-        // If same-origin Vercel proxy returned 413 (large upload) or 504 (proxy timeout),
-        // retry directly against Render backend if URL is known.
-        if (
-          IS_VERCEL_HOST &&
-          (config.baseURL ?? '') === '' &&
-          (!error.response || status === 413 || status === 502 || status === 503 || status === 504)
-        ) {
+        // First retry on Vercel: switch to direct Render backend to bypass Vercel proxy size/timeout limits.
+        if (IS_VERCEL_HOST && (config.baseURL ?? '') === '') {
           config.baseURL = DIRECT_RENDER_URL
           return apiClient.request(config)
         }
 
-        // Wait briefly for Render cold-start wake-up, then retry same-origin
-        await new Promise((resolve) => setTimeout(resolve, 1500))
+        // Wait briefly for Render wake-up/deploy transition, then retry cleanly.
+        await new Promise((resolve) => setTimeout(resolve, 2500))
         return apiClient.request(config)
       }
     }

@@ -86,8 +86,16 @@ async def specialist_agents_node(state: WorkflowState) -> dict:
     current_period = periods[0] if periods else "Unknown"
     prior_period = periods[1] if len(periods) > 1 else None
 
-    raw_records_current = state.get("financial_data", {}).get(current_period, [])
-    raw_records_prior = state.get("financial_data", {}).get(prior_period, []) if prior_period else None
+    fin_data_map = state.get("financial_data", {}) or {}
+    raw_records_current = fin_data_map.get(current_period, [])
+    if not raw_records_current:
+        for period_key, recs in fin_data_map.items():
+            if recs:
+                raw_records_current = recs
+                if current_period == "Unknown" or period_key:
+                    current_period = period_key
+                break
+    raw_records_prior = fin_data_map.get(prior_period, []) if prior_period else None
 
     entity_name = state.get("entity_name", "Unknown")
     evidence = state.get("retrieved_evidence", [])
