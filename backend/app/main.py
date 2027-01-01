@@ -29,18 +29,23 @@ async def lifespan(app: FastAPI):
     """Application lifecycle — create tables on startup, cleanup on shutdown."""
     logger.info(f"Starting {settings.app_name} v{settings.app_version}")
 
-    # Create database tables
-    from sqlalchemy import text
+    # Create database tables in their own committed transaction so column checks
+    # never abort PostgreSQL's DDL transaction (e.g. via duplicate ALTER TABLE).
+    from sqlalchemy import inspect, text
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
-        for col_name, col_sql in [
-            ("workflow_id", "VARCHAR(36)"),
-            ("reviewer_id", "VARCHAR(36)"),
-        ]:
-            try:
-                await conn.execute(text(f"ALTER TABLE approvals ADD COLUMN {col_name} {col_sql}"))
-            except Exception:
-                pass
+
+    def _missing_approval_columns(sync_conn) -> list[str]:
+        cols = {c["name"] for c in inspect(sync_conn).get_columns("approvals")}
+        return [name for name in ("workflow_id", "reviewer_id") if name not in cols]
+
+    async with engine.begin() as conn:
+        missing_cols = await conn.run_sync(_missing_approval_columns)
+
+    for col_name in missing_cols:
+        async with engine.begin() as conn:
+            await conn.execute(text(f"ALTER TABLE approvals ADD COLUMN {col_name} VARCHAR(36)"))
+
     logger.info("Database tables created/verified.")
 
     yield
@@ -96,8 +101,10 @@ app.include_router(analytics_router)
 @app.get("/api/health")
 async def health_check():
     """Health check endpoint."""
+    from app.database.connection import _db_url
     return {
         "status": "healthy",
         "app": settings.app_name,
         "version": settings.app_version,
+        "database": "sqlite" if "sqlite" in _db_url else "postgresql",
     }
