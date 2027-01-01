@@ -44,10 +44,17 @@ export function DocumentsPage() {
   const uploadMutation = useMutation({
     mutationFn: uploadDocument,
     onSuccess: (doc) => {
-      FinovaXAudio.playSuccess()
-      setToastMsg(
-        `Processed "${doc.original_filename}" (${doc.total_chunks} chunks${doc.entity_name ? ` · ${doc.entity_name}` : ''}).`
-      )
+      if (doc.status === 'failed') {
+        FinovaXAudio.playError()
+        setErrorMsg(
+          `Upload saved "${doc.original_filename}", but processing failed: ${doc.error_message || 'Unreadable or empty file content.'}`
+        )
+      } else {
+        FinovaXAudio.playSuccess()
+        setToastMsg(
+          `Processed "${doc.original_filename}" (${doc.total_chunks} chunks${doc.entity_name ? ` · ${doc.entity_name}` : ''}).`
+        )
+      }
       queryClient.invalidateQueries({ queryKey: ['documents'] })
       queryClient.invalidateQueries({ queryKey: ['analytics-summary'] })
       queryClient.invalidateQueries({ queryKey: ['analytics-entities'] })

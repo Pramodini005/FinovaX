@@ -44,7 +44,8 @@ def _l2_normalize(vec: list[float]) -> list[float]:
 
 
 def _generate_gemini_embeddings(texts: list[str], dimensions: int = 384) -> list[list[float]]:
-    """Generate unit-normalized embeddings via Gemini batchEmbedContents without loading PyTorch."""
+    """Generate unit-normalized embeddings via Gemini batchEmbedContents with retries."""
+    import time
     import httpx
 
     url = (
@@ -53,24 +54,43 @@ def _generate_gemini_embeddings(texts: list[str], dimensions: int = 384) -> list
     )
     headers = {"x-goog-api-key": settings.google_api_key}
     all_vectors: list[list[float]] = []
-    batch_size = 100
+    batch_size = 35
+    backoffs = (1.0, 2.0, 4.0)
 
-    with httpx.Client(timeout=20.0) as client:
+    with httpx.Client(timeout=35.0) as client:
         for start in range(0, len(texts), batch_size):
             batch = texts[start : start + batch_size]
             payload = {
                 "requests": [
                     {
                         "model": "models/gemini-embedding-001",
-                        "content": {"parts": [{"text": text}]},
+                        "content": {"parts": [{"text": text[:6000]}]},
                         "outputDimensionality": dimensions,
                     }
                     for text in batch
                 ]
             }
-            resp = client.post(url, json=payload, headers=headers)
-            if resp.status_code != 200:
-                raise RuntimeError(f"Gemini embedding API error {resp.status_code}: {resp.text[:300]}")
+            resp = None
+            last_exc: Exception | None = None
+            for attempt in range(len(backoffs) + 1):
+                try:
+                    resp = client.post(url, json=payload, headers=headers)
+                    if resp.status_code == 200:
+                        break
+                    if resp.status_code in (429, 500, 502, 503, 504) and attempt < len(backoffs):
+                        time.sleep(backoffs[attempt])
+                        continue
+                    raise RuntimeError(f"Gemini embedding API error {resp.status_code}: {resp.text[:300]}")
+                except httpx.HTTPError as exc:
+                    last_exc = exc
+                    if attempt < len(backoffs):
+                        time.sleep(backoffs[attempt])
+                        continue
+                    raise RuntimeError(f"Gemini embedding network error: {exc}") from exc
+
+            if resp is None or resp.status_code != 200:
+                raise RuntimeError(f"Gemini embedding failed: {last_exc or 'unknown error'}")
+
             data = resp.json()
             for emb in data.get("embeddings", []):
                 all_vectors.append(_l2_normalize(emb["values"]))

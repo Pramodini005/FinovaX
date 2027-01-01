@@ -67,7 +67,14 @@ def validate_file_content_bytes(content: bytes, extension: str) -> None:
     # Check magic bytes for formats that have them
     if extension in FILE_SIGNATURES:
         signatures = FILE_SIGNATURES[extension]
-        if not any(content.startswith(sig) for sig in signatures):
+        head = content[:1024].lstrip(b"\xef\xbb\xbf \t\r\n")
+        if extension == "pdf":
+            if b"%PDF" not in content[:1024]:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"File appears corrupted or is not a valid .{extension} file.",
+                )
+        elif not any(head.startswith(sig) for sig in signatures):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail=f"File appears corrupted or is not a valid .{extension} file.",

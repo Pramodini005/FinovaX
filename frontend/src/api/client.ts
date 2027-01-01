@@ -2,9 +2,9 @@ import axios, { type InternalAxiosRequestConfig } from 'axios'
 import { useAuthStore } from '@/store/authStore'
 
 const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
-const IS_VERCEL_HOST =
+export const IS_VERCEL_HOST =
   typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app')
-const DIRECT_RENDER_URL = CONFIGURED_API_URL || 'https://finovax-tn4h.onrender.com'
+export const DIRECT_RENDER_URL = CONFIGURED_API_URL || 'https://finovax-tn4h.onrender.com'
 
 // On Vercel, prefer same-origin `/api/*` rewrite (configured in vercel.json) so
 // friend/campus networks or ad-blockers that block `*.onrender.com` never trigger

@@ -161,10 +161,10 @@ async def process_document(
         
         extracted_records = []
         if extension == "csv":
-            import pandas as pd
+            from app.ingestion.parsers.csv_parser import read_csv_resilient
             from app.extraction.value_parser import detect_unit_from_header
             try:
-                df = await asyncio.to_thread(pd.read_csv, file_path, keep_default_na=False)
+                df = await asyncio.to_thread(read_csv_resilient, file_path, None)
                 rows = df.to_dict(orient="records")
                 # Detect unit hint from column headers (e.g., "Amount (₹ in Crores)")
                 unit_hint = None
@@ -274,8 +274,8 @@ async def process_document(
                 if match:
                     sheet_name = match.group(1)
 
-            # Chunk the text content
-            if cleaned:
+            # Chunk the text content (skip duplicate raw-text dump for CSV/XLSX since tables preserve headers cleanly)
+            if cleaned and not (extension in ("csv", "xlsx") and page.tables):
                 text_chunks = chunk_text(
                     cleaned,
                     page_number=page.page_number,
@@ -286,13 +286,16 @@ async def process_document(
                 all_chunks.extend(text_chunks)
                 chunk_offset += len(text_chunks)
 
-            # Chunk tables separately if present
+            # Chunk tables separately if present, scaling batch size for large spreadsheets
             for table in page.tables:
+                row_count = max(0, len(table) - 1)
+                rows_per_chunk = 40 if row_count > 600 else (25 if row_count > 150 else 10)
                 table_chunks = chunk_table_rows(
                     table,
                     page_number=page.page_number,
                     sheet_name=sheet_name,
                     start_index=chunk_offset,
+                    rows_per_chunk=rows_per_chunk,
                 )
                 all_chunks.extend(table_chunks)
                 chunk_offset += len(table_chunks)

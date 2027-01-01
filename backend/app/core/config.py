@@ -112,7 +112,7 @@ class Settings(BaseSettings):
 
     # LLM configuration
     llm_provider: str = Field(default="google", alias="LLM_PROVIDER")
-    llm_model: str = Field(default="gemini-1.5-pro", alias="LLM_MODEL")
+    llm_model: str = Field(default="gemini-2.5-flash", alias="LLM_MODEL")
     google_api_key: str = Field(default="test_key", alias="GOOGLE_API_KEY")
 
     # RAG parameters

@@ -108,6 +108,8 @@ export function ChatPage() {
       queryClient.invalidateQueries({ queryKey: ['chat-conversations'] })
     } catch (err) {
       FinovaXAudio.playError()
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticUser.id))
+      setInputText(clean)
       setErrorMsg(extractApiError(err))
     } finally {
       setSending(false)

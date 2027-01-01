@@ -1,5 +1,6 @@
 """Chat API — conversational query with RAG retrieval and citations."""
 
+import asyncio
 import uuid
 import logging
 
@@ -7,13 +8,18 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from app.core.config import settings
 from app.database.connection import get_db
 from app.core.security import get_current_user
 from app.core.llm_service import generate_answer
 from app.models.conversation import Conversation, Message
 from app.models.document import Document
 from app.schemas.documents import ChatRequest, ChatResponse, Citation
-from app.rag.retriever import retrieve_evidence, format_evidence_for_llm
+from app.rag.retriever import (
+    retrieve_evidence,
+    format_evidence_for_llm,
+    retrieve_postgres_fallback,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/chat", tags=["Chat"])
@@ -101,51 +107,86 @@ async def chat_query(
             retrieval_query = f"{prior_user_msgs[-1]} {request.query}"
 
     workflow_summary = []
+    citations = []
     try:
-        retrieval_result = retrieve_evidence(
+        retrieval_result = await asyncio.to_thread(
+            retrieve_evidence,
             query=retrieval_query,
             owner_id=user_id,
             document_ids=document_ids,
         )
-        workflow_summary.append(retrieval_result.workflow_summary)
+        citations = retrieval_result.citations
+        if retrieval_result.workflow_summary:
+            workflow_summary.append(retrieval_result.workflow_summary)
     except Exception as e:
-        logger.error(f"Retrieval failed: {e}", exc_info=True)
-        raise HTTPException(status_code=500, detail=f"Evidence retrieval failed: {e}")
+        logger.warning(f"ChromaDB retrieval failed (falling back to PostgreSQL): {e}")
+
+    # Recover tenant-scoped chunks from PostgreSQL if ChromaDB was empty/reset on Render
+    # and always include verified structured FinancialDataRecord values when available.
+    metrics_context = ""
+    try:
+        citations, metrics_context = await retrieve_postgres_fallback(
+            db=db,
+            query=retrieval_query,
+            owner_id=user_id,
+            document_ids=document_ids,
+            existing_citations=citations,
+            limit=settings.rag_top_k,
+        )
+        if not workflow_summary and citations:
+            workflow_summary.append(
+                f"Retrieved {len(citations)} verified passage{'s' if len(citations) != 1 else ''} from database"
+            )
+    except Exception as e:
+        logger.warning(f"PostgreSQL fallback retrieval failed: {e}", exc_info=True)
+        if not citations and not workflow_summary:
+            raise HTTPException(status_code=500, detail=f"Evidence retrieval failed: {e}")
 
     # 2. Generate answer
-    citations = retrieval_result.citations
     evidence_context = format_evidence_for_llm(citations)
-
-    try:
-        answer = await generate_answer(
-            query=request.query,
-            evidence_context=evidence_context,
-            conversation_history=prior_history if prior_history else None,
+    if metrics_context:
+        evidence_context = (
+            f"{metrics_context}\n\n---\n\n{evidence_context}"
+            if citations
+            else metrics_context
         )
-        workflow_summary.append("LLM generated grounded response")
-    except Exception as e:
-        logger.error(f"LLM generation failed: {e}", exc_info=True)
-        # Fallback: return evidence without LLM interpretation
-        if citations:
-            evidence_lines = "\n\n".join(
-                f"**[{c.citation_id}]** *{c.document_name}*:\n> {c.passage_text[:300]}..."
-                for c in citations
+
+    if not citations and not metrics_context:
+        answer = (
+            "I could not find any completed uploaded documents or extracted financial data in your workspace. "
+            "Please upload a financial document (PDF, DOCX, XLSX, CSV, or TXT) in the Document Vault and ask again."
+        )
+        workflow_summary.append("No completed documents found for workspace")
+    else:
+        try:
+            answer = await generate_answer(
+                query=request.query,
+                evidence_context=evidence_context,
+                conversation_history=prior_history if prior_history else None,
             )
-            answer = (
-                "⚠️ **The AI model is temporarily overloaded.** "
-                "The relevant evidence was successfully retrieved from your documents. "
-                "Please try your question again in a few seconds.\n\n"
-                "---\n\n"
-                "**Retrieved Evidence (uninterpreted):**\n\n"
-                + evidence_lines
-            )
-            workflow_summary.append("LLM temporarily unavailable — raw evidence returned")
-        else:
-            answer = (
-                "⚠️ **The AI model is temporarily overloaded and no relevant evidence was found.** "
-                "Please try your question again in a few seconds."
-            )
-            workflow_summary.append("No evidence found and LLM unavailable")
+            workflow_summary.append("LLM generated grounded response")
+        except Exception as e:
+            logger.error(f"LLM generation failed: {e}", exc_info=True)
+            if citations:
+                evidence_lines = "\n\n".join(
+                    f"**{c.citation_id}** *{c.document_name}*:\n> {c.passage_text[:300]}..."
+                    for c in citations
+                )
+                answer = (
+                    "⚠️ **The AI model is temporarily overloaded.** "
+                    "The relevant evidence was successfully retrieved from your documents. "
+                    "Please try your question again in a few seconds.\n\n"
+                    "---\n\n"
+                    "**Retrieved Evidence (uninterpreted):**\n\n"
+                    + evidence_lines
+                )
+                workflow_summary.append("LLM temporarily unavailable — raw evidence returned")
+            else:
+                answer = (
+                    "⚠️ **The AI model is temporarily overloaded and no relevant evidence was found.** "
+                    "Please try your question again in a few seconds."
+                )
+                workflow_summary.append("No evidence found and LLM unavailable")
 
     # Save assistant message
     assistant_message = Message(
@@ -158,7 +199,7 @@ async def chat_query(
         confidence=None,  # Will be added in M3 with groundedness
     )
     db.add(assistant_message)
-    await db.flush()
+    await db.commit()
 
     return ChatResponse(
         answer=answer,

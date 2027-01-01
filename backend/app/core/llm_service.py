@@ -18,8 +18,18 @@ logger = logging.getLogger(__name__)
 
 _llm: Any = None
 _llm_loop_id: int | None = None
+_llm_instances: dict[tuple[str, int | None], Any] = {}
+_model_cooldowns: dict[str, tuple[float, str]] = {}
 _llm_cooldown_until: float = 0.0
 _llm_cooldown_reason: str = ""
+
+_GOOGLE_FALLBACK_MODELS = (
+    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-lite-latest",
+    "gemini-3-flash-preview",
+)
 
 _PERMANENT_FAILURE_KEYWORDS = (
     "generaterequestsperday",
@@ -28,6 +38,8 @@ _PERMANENT_FAILURE_KEYWORDS = (
     "api_key_invalid",
     "api key not valid",
     "invalid api key",
+    "not found for api version",
+    "no longer available",
 )
 _NETWORK_FAILURE_KEYWORDS = (
     "getaddrinfo",
@@ -39,35 +51,83 @@ _NETWORK_FAILURE_KEYWORDS = (
 )
 
 
+def _active_loop_id() -> int | None:
+    try:
+        return id(asyncio.get_running_loop())
+    except RuntimeError:
+        return None
+
+
+def get_google_model_candidates() -> list[str]:
+    """Return ordered deduplicated Gemini models, prioritizing non-cooled-down models."""
+    ordered: list[str] = []
+    for candidate in (settings.llm_model, *_GOOGLE_FALLBACK_MODELS):
+        clean = (candidate or "").strip()
+        if clean and clean not in ordered:
+            ordered.append(clean)
+
+    now = time.monotonic()
+    available = [m for m in ordered if _model_cooldowns.get(m, (0.0, ""))[0] <= now]
+    return available if available else ordered
+
+
 def is_llm_in_cooldown() -> str | None:
-    """Return failure reason if LLM circuit breaker cooldown is active, else None."""
-    if _llm_cooldown_until > time.monotonic():
+    """Return failure reason if global or all candidate models are in cooldown."""
+    now = time.monotonic()
+    if _llm_cooldown_until > now:
         return _llm_cooldown_reason
+    if settings.llm_provider.lower() == "google":
+        candidates = []
+        for candidate in (settings.llm_model, *_GOOGLE_FALLBACK_MODELS):
+            clean = (candidate or "").strip()
+            if clean and clean not in candidates:
+                candidates.append(clean)
+        active_reasons = [_model_cooldowns[m] for m in candidates if _model_cooldowns.get(m, (0.0, ""))[0] > now]
+        if len(active_reasons) == len(candidates) and active_reasons:
+            return active_reasons[0][1]
     return None
 
 
-def record_llm_failure(exc: Exception) -> None:
-    """Trip short circuit-breaker cooldown on quota, auth, or network failure."""
+def record_llm_failure(exc: Exception, model_name: str | None = None) -> None:
+    """Trip per-model (or global when unspecified) cooldown on quota, auth, 404, or network failure."""
     global _llm_cooldown_until, _llm_cooldown_reason
     err = f"{type(exc).__name__}: {exc}".lower()
-    if any(kw in err for kw in _PERMANENT_FAILURE_KEYWORDS):
-        _llm_cooldown_until = time.monotonic() + 300.0
-        _llm_cooldown_reason = f"LLM quota/credential error ({type(exc).__name__})"
+    target_model = (model_name or "").strip()
+
+    until = 0.0
+    reason = ""
+    if any(kw in err for kw in _PERMANENT_FAILURE_KEYWORDS) or "429" in err or "resource_exhausted" in err or "404" in err:
+        until = time.monotonic() + 600.0
+        reason = f"LLM quota/model unavailable ({type(exc).__name__})"
     elif isinstance(exc, asyncio.TimeoutError) or isinstance(exc, TimeoutError) or any(
         kw in err for kw in _NETWORK_FAILURE_KEYWORDS
     ):
-        _llm_cooldown_until = time.monotonic() + 60.0
-        _llm_cooldown_reason = f"LLM unreachable/timeout ({type(exc).__name__})"
+        until = time.monotonic() + 45.0
+        reason = f"LLM unreachable/timeout ({type(exc).__name__})"
+    elif "503" in err or "overloaded" in err:
+        until = time.monotonic() + 30.0
+        reason = f"LLM overloaded ({type(exc).__name__})"
+
+    if until > 0.0:
+        if target_model:
+            _model_cooldowns[target_model] = (until, reason)
+        else:
+            _llm_cooldown_until = until
+            _llm_cooldown_reason = reason
 
 
-def clear_llm_cooldown() -> None:
+def clear_llm_cooldown(model_name: str | None = None) -> None:
     """Clear active cooldown after a successful call or explicit reset."""
     global _llm_cooldown_until, _llm_cooldown_reason
-    _llm_cooldown_until = 0.0
-    _llm_cooldown_reason = ""
+    if model_name:
+        _model_cooldowns.pop(model_name, None)
+    else:
+        _llm_cooldown_until = 0.0
+        _llm_cooldown_reason = ""
+        _model_cooldowns.clear()
 
 
-async def safe_ainvoke_structured(runnable: Any, prompt: Any, timeout: float = 15.0) -> Any:
+async def safe_ainvoke_structured(runnable: Any, prompt: Any, timeout: float = 20.0) -> Any:
     """Invoke a structured/chat LLM runnable with shared timeout and fast-fail cooldown."""
     is_mock = "unittest.mock" in type(runnable).__module__
     if not is_mock:
@@ -77,55 +137,73 @@ async def safe_ainvoke_structured(runnable: Any, prompt: Any, timeout: float = 1
     try:
         result = await asyncio.wait_for(runnable.ainvoke(prompt), timeout=timeout)
         if not is_mock:
-            clear_llm_cooldown()
+            clear_llm_cooldown(getattr(runnable, "model", None))
         return result
     except Exception as exc:
         if not is_mock:
-            record_llm_failure(exc)
+            record_llm_failure(exc, getattr(runnable, "model", None))
         raise
 
 
-def get_llm() -> "BaseChatModel":
+def get_llm(model_name: str | None = None) -> "BaseChatModel":
     """Get or create the LLM instance bound to the active asyncio loop."""
     global _llm, _llm_loop_id
-    try:
-        current_loop_id = id(asyncio.get_running_loop())
-    except RuntimeError:
-        current_loop_id = None
-
-    if _llm is not None and (_llm_loop_id is None or _llm_loop_id == current_loop_id):
-        return _llm
-    if _llm is not None and _llm_loop_id != current_loop_id:
-        _llm = None
-
+    current_loop_id = _active_loop_id()
     provider = settings.llm_provider.lower()
-    logger.info(f"Initializing LLM: provider={provider}, model={settings.llm_model}")
+
+    if model_name is None and provider == "google":
+        chosen_model = get_google_model_candidates()[0]
+    else:
+        chosen_model = (model_name or settings.llm_model).strip()
+
+    if model_name is None and _llm is not None and (_llm_loop_id is None or _llm_loop_id == current_loop_id):
+        cached_model = getattr(_llm, "model", chosen_model)
+        if cached_model == chosen_model:
+            return _llm
+
+    cache_key = (chosen_model, current_loop_id)
+    if cache_key in _llm_instances:
+        instance = _llm_instances[cache_key]
+        if model_name is None:
+            _llm = instance
+            _llm_loop_id = current_loop_id
+        return instance
+
+    logger.info(f"Initializing LLM: provider={provider}, model={chosen_model}")
 
     if provider == "google":
         from langchain_google_genai import ChatGoogleGenerativeAI
-        _llm = ChatGoogleGenerativeAI(
-            model=settings.llm_model,
-            google_api_key=settings.google_api_key,
-            temperature=0.1,
-            max_output_tokens=4096,
-            timeout=20,
-            max_retries=0,
-            transport="rest",
-        )
+
+        kwargs: dict[str, Any] = {
+            "model": chosen_model,
+            "google_api_key": settings.google_api_key,
+            "temperature": 0.1,
+            "max_tokens": 2048,
+            "timeout": 22.0,
+            "max_retries": 1,  # 1 attempt only so fallback switches models immediately without waiting
+            "transport": "rest",
+        }
+        if any(tag in chosen_model for tag in ("2.5", "3.", "3-", "flash")):
+            kwargs["thinking_budget"] = 0
+        instance = ChatGoogleGenerativeAI(**kwargs)
     elif provider == "openai":
         from langchain_openai import ChatOpenAI
-        _llm = ChatOpenAI(
-            model=settings.llm_model,
-            api_key=settings.google_api_key,  # reuse the key field
+
+        instance = ChatOpenAI(
+            model=chosen_model,
+            api_key=settings.google_api_key,
             temperature=0.1,
-            max_tokens=4096,
+            max_tokens=2048,
         )
     else:
         raise ValueError(f"Unsupported LLM provider: {provider}")
 
-    _llm_loop_id = current_loop_id
+    _llm_instances[cache_key] = instance
+    if model_name is None:
+        _llm = instance
+        _llm_loop_id = current_loop_id
     logger.info("LLM initialized successfully.")
-    return _llm
+    return instance
 
 
 async def generate_answer(
@@ -134,37 +212,17 @@ async def generate_answer(
     system_prompt: str | None = None,
     conversation_history: list[dict] | None = None,
 ) -> str:
-    """Generate an answer grounded in retrieved evidence.
-
-    The LLM is instructed to base its response ONLY on the provided evidence
-    and to clearly indicate when evidence is insufficient.
-
-    Retries up to 3 times with exponential back-off on overload / 503 errors.
-
-    Args:
-        query: The user's question.
-        evidence_context: Formatted evidence passages with citations.
-        system_prompt: Optional custom system prompt.
-        conversation_history: Optional prior turns [{role, content}, ...] for follow-up context.
-
-    Returns:
-        The LLM's response text.
-
-    Raises:
-        RuntimeError: If the LLM call fails after all retries.
-    """
-    import asyncio
+    """Generate an answer grounded in retrieved evidence with automatic model fallback."""
     from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
     if not system_prompt:
         system_prompt = (
             "You are FinovaX, an evidence-grounded financial intelligence assistant. "
-            "You MUST base your answers ONLY on the provided evidence passages. "
-            "Reference citations using their IDs (e.g., [1], [2]) when making claims. "
-            "If the evidence is insufficient to answer the question, explicitly state: "
-            "'The available evidence is insufficient to fully answer this question.' "
-            "Do NOT make up information, numbers, or sources. "
-            "Do NOT use knowledge outside the provided evidence."
+            "You MUST base your answers ONLY on the provided evidence passages and structured financial metrics. "
+            "Reference citations using their IDs (e.g., [1], [2], [S1]) when making claims. "
+            "Prefer exact figures and units from the evidence. If the evidence is insufficient to answer "
+            "the question, explicitly state: 'The available evidence is insufficient to fully answer this question.' "
+            "Do NOT make up information, numbers, or sources."
         )
 
     messages = [SystemMessage(content=system_prompt)]
@@ -184,65 +242,41 @@ async def generate_answer(
         HumanMessage(content=(
             f"Evidence from uploaded documents:\n\n{evidence_context}\n\n"
             f"---\n\nUser question: {query}\n\n"
-            f"Provide a grounded answer using ONLY the evidence above. "
+            f"Provide a clear, accurate, grounded answer using ONLY the evidence above. "
             f"Cite sources using their citation IDs."
         ))
     )
 
-    # Retry-able error keywords that indicate transient overload (exclude daily/free-tier quota exhaustion & local timeouts/DNS failures)
-    HARD_QUOTA_KEYWORDS = (
-        "generaterequestsperday", "free_tier", "daily", "api_key_invalid", "invalid api key",
-        "getaddrinfo", "name resolution", "connecterror", "connection refused",
-    )
-    RETRY_KEYWORDS = ("overloaded", "503", "resource_exhausted", "rate limit", "504")
-    MAX_RETRIES = 2
-    BACKOFF_SECONDS = [2]  # fast retry once before returning graceful evidence fallback
-
-    cooldown_reason = is_llm_in_cooldown()
-    if cooldown_reason:
-        raise RuntimeError(f"LLM generation skipped during cooldown: {cooldown_reason}")
+    if settings.llm_provider.lower() == "google":
+        candidates = get_google_model_candidates()
+    else:
+        candidates = [settings.llm_model]
 
     last_error: Exception | None = None
-    for attempt in range(MAX_RETRIES):
+    for model_name in candidates:
         try:
-            llm = get_llm()
-            response = await asyncio.wait_for(llm.ainvoke(messages), timeout=15.0)
-            clear_llm_cooldown()
-            return response.content
-        except asyncio.TimeoutError as e:
-            last_error = TimeoutError("LLM request timed out after 15s")
-            record_llm_failure(last_error)
-            break
+            llm = get_llm(model_name=model_name)
+            response = await asyncio.wait_for(llm.ainvoke(messages), timeout=24.0)
+            clear_llm_cooldown(model_name)
+            return response.content if isinstance(response.content, str) else str(response.content)
+        except asyncio.TimeoutError:
+            last_error = TimeoutError(f"LLM request timed out after 24s on {model_name}")
+            record_llm_failure(last_error, model_name)
+            logger.warning(f"Model {model_name} timed out; trying fallback if available.")
         except Exception as e:
             last_error = e
-            record_llm_failure(e)
-            err_str = str(e).lower()
-            is_hard_quota = any(kw in err_str for kw in HARD_QUOTA_KEYWORDS)
-            is_transient = (not is_hard_quota) and any(kw in err_str for kw in RETRY_KEYWORDS)
+            record_llm_failure(e, model_name)
+            logger.warning(f"Model {model_name} failed ({type(e).__name__}: {str(e)[:180]}); trying fallback.")
 
-            if is_transient and attempt < MAX_RETRIES - 1:
-                wait = BACKOFF_SECONDS[attempt]
-                logger.warning(
-                    f"LLM overloaded (attempt {attempt + 1}/{MAX_RETRIES}). "
-                    f"Retrying in {wait}s... Error: {e}"
-                )
-                await asyncio.sleep(wait)
-                # Reset cached instance so next attempt gets a fresh client
-                reset_llm()
-            else:
-                # Non-transient error or last retry — bail out
-                break
-
-    logger.error(f"LLM generation failed after {MAX_RETRIES} attempts: {last_error}", exc_info=True)
-    reset_llm(clear_cooldown=False)  # Clear stale client without erasing cooldown state
+    logger.error(f"LLM generation failed across all models ({candidates}): {last_error}", exc_info=True)
     raise RuntimeError(f"LLM generation failed: {last_error}")
 
 
 def reset_llm(clear_cooldown: bool = True):
-    """Reset the cached LLM instance (for testing)."""
+    """Reset the cached LLM instances (for testing)."""
     global _llm, _llm_loop_id
     _llm = None
     _llm_loop_id = None
+    _llm_instances.clear()
     if clear_cooldown:
         clear_llm_cooldown()
-    _llm = None

@@ -7,6 +7,20 @@ import pandas as pd
 from app.ingestion.parsers.models import ParsedDocument, ParsedPage
 
 
+def read_csv_resilient(file_path: str, dtype: object = str) -> pd.DataFrame:
+    """Read CSV trying common encodings (UTF-8 BOM, UTF-8, Windows-1252, Latin-1)."""
+    last_err: Exception | None = None
+    for encoding in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            kwargs: dict = {"keep_default_na": False, "encoding": encoding}
+            if dtype is not None:
+                kwargs["dtype"] = dtype
+            return pd.read_csv(file_path, **kwargs)
+        except UnicodeDecodeError as exc:
+            last_err = exc
+    raise ValueError(f"Failed to decode CSV encoding: {last_err}")
+
+
 def parse_csv(file_path: str) -> ParsedDocument:
     """Parse a CSV file into structured tabular content.
 
@@ -20,7 +34,7 @@ def parse_csv(file_path: str) -> ParsedDocument:
         ValueError: If the CSV cannot be read or is empty.
     """
     try:
-        df = pd.read_csv(file_path, dtype=str, keep_default_na=False)
+        df = read_csv_resilient(file_path, dtype=str)
     except Exception as e:
         raise ValueError(f"Failed to read CSV: {e}")
 

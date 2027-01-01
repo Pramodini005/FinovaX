@@ -1,4 +1,4 @@
-import apiClient from './client'
+import apiClient, { DIRECT_RENDER_URL, IS_VERCEL_HOST } from './client'
 import type { DocumentListResponse, DocumentResponse } from '@/types/api'
 
 export async function listDocuments(): Promise<DocumentListResponse> {
@@ -14,8 +14,11 @@ export async function getDocument(id: string): Promise<DocumentResponse> {
 export async function uploadDocument(file: File): Promise<DocumentResponse> {
   const formData = new FormData()
   formData.append('file', file)
+  // Bypass Vercel's 4.5MB serverless/rewrite body limit for larger files directly to Render
+  const useDirectUpload = IS_VERCEL_HOST && file.size > 3_500_000
   const res = await apiClient.post<DocumentResponse>('/api/documents/upload', formData, {
-    headers: { 'Content-Type': 'multipart/form-data' },
+    ...(useDirectUpload ? { baseURL: DIRECT_RENDER_URL } : {}),
+    headers: { 'Content-Type': undefined },
   })
   return res.data
 }
