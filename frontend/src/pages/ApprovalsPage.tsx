@@ -36,6 +36,7 @@ export function ApprovalsPage() {
   const { data: approvals = [], isLoading, error } = useQuery({
     queryKey: ['pending-approvals'],
     queryFn: getPendingApprovals,
+    refetchOnMount: 'always',
   })
 
   const filtered = useMemo(() => {
@@ -90,6 +91,7 @@ export function ApprovalsPage() {
       queryClient.invalidateQueries({ queryKey: ['pending-approvals'] })
       queryClient.invalidateQueries({ queryKey: ['analytics-summary'] })
       queryClient.invalidateQueries({ queryKey: ['workflows-list'] })
+      queryClient.invalidateQueries({ queryKey: ['workflow-detail'] })
       queryClient.invalidateQueries({ queryKey: ['reports'] })
     },
     onError: (err) => {

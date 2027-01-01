@@ -88,6 +88,8 @@ async def api_action_approval(
     approval.reviewer_id = user_id
     approval.workflow_id = workflow.id
     approval.decided_at = now_utc
+    if approval.finding is not None:
+        approval.finding.requires_human_review = False
 
     # Persist decision to DB first before resuming
     await db.commit()
@@ -122,21 +124,21 @@ async def api_action_approval(
             for a in all_apprs
         ]
 
-        from app.workflows.financial_workflow import resume_workflow
+        from app.workflows.financial_workflow import resume_workflow_with_state_fallback
         from app.models.workflow import WorkflowStep
         from fastapi.encoders import jsonable_encoder
         from sqlalchemy.orm.attributes import flag_modified
 
         try:
-            resumed_result = await resume_workflow(
+            wf_res = await db.execute(select(Workflow).where(Workflow.id == workflow_id))
+            curr_wf = wf_res.scalar_one_or_none()
+            resumed_result = await resume_workflow_with_state_fallback(
                 workflow_id=workflow_id,
                 user_id=user_id,
                 approval_decisions=decisions,
+                stored_state_data=(curr_wf.state_data if curr_wf else None),
             )
 
-            # Reload workflow in session
-            wf_res = await db.execute(select(Workflow).where(Workflow.id == workflow_id))
-            curr_wf = wf_res.scalar_one_or_none()
             if curr_wf:
                 curr_wf.status = resumed_result.get("status", "completed")
                 curr_wf.state_data = jsonable_encoder(resumed_result)

@@ -57,7 +57,9 @@ Instructions:
 """
 
         try:
-            plan = await safe_ainvoke_structured(self.structured_llm, prompt, timeout=15.0)
+            plan = await safe_ainvoke_structured(
+                self.structured_llm, prompt, timeout=15.0, schema=WorkflowPlan
+            )
             # Ensure at least one agent is assigned if it's a financial query
             if not plan.assigned_agents and plan.query_type != 'general':
                 plan.assigned_agents = ['financial_analysis']

@@ -185,6 +185,7 @@ export function WorkflowPage() {
       setToastMsg(`Workflow ${wf.id.slice(0, 8).toUpperCase()} completed stage (${wf.status.replace('_', ' ')}).`)
       queryClient.invalidateQueries({ queryKey: ['workflows-list'] })
       queryClient.invalidateQueries({ queryKey: ['analytics-summary'] })
+      queryClient.invalidateQueries({ queryKey: ['pending-approvals'] })
       queryClient.invalidateQueries({ queryKey: ['reports'] })
       navigate(`/workflows/${wf.id}`)
     },
@@ -202,6 +203,7 @@ export function WorkflowPage() {
       setToastMsg(`Checkpoint resumed — workflow status is now ${wf.status}.`)
       queryClient.invalidateQueries({ queryKey: ['workflow-detail', wf.id] })
       queryClient.invalidateQueries({ queryKey: ['workflows-list'] })
+      queryClient.invalidateQueries({ queryKey: ['pending-approvals'] })
       queryClient.invalidateQueries({ queryKey: ['reports'] })
       queryClient.invalidateQueries({ queryKey: ['analytics-summary'] })
     },
@@ -343,6 +345,34 @@ export function WorkflowPage() {
           {errorMsg && (
             <div role="alert" className="rounded-md bg-error-container text-on-error-container border border-error/30 px-gutter-md py-gutter-sm font-body text-body-sm">
               {errorMsg}
+            </div>
+          )}
+
+          {currentWf?.status === 'awaiting_approval' && (
+            <div
+              role="status"
+              className="rounded-lg bg-warning-container text-on-warning-container border border-accent/40 px-gutter-lg py-gutter-md flex flex-col sm:flex-row sm:items-center sm:justify-between gap-gutter-sm"
+            >
+              <div className="flex items-center gap-gutter-sm">
+                <span className="material-symbols-outlined text-title-lg" aria-hidden="true">
+                  verified_user
+                </span>
+                <div>
+                  <p className="font-label text-label-lg">HITL Controller Sign-Off Required</p>
+                  <p className="font-body text-body-sm">
+                    This workflow paused at the human approval gate. Review and approve/reject the flagged findings to release the final report.
+                  </p>
+                </div>
+              </div>
+              <Link
+                to="/approvals"
+                className="btn-shimmer inline-flex items-center justify-center gap-1.5 px-gutter-md py-gutter-sm rounded-full bg-primary text-on-primary font-label text-label-sm shrink-0"
+              >
+                <span>Open HITL Approvals</span>
+                <span className="material-symbols-outlined text-body-md" aria-hidden="true">
+                  arrow_forward
+                </span>
+              </Link>
             </div>
           )}
 

@@ -194,7 +194,9 @@ Instructions:
             return agent_findings
 
         try:
-            response = await safe_ainvoke_structured(self.structured_llm, prompt, timeout=15.0)
+            response = await safe_ainvoke_structured(
+                self.structured_llm, prompt, timeout=18.0, schema=ComplianceResponse
+            )
             for f in response.findings:
                 if f.status == "INSUFFICIENT_EVIDENCE" and f.severity == "low":
                     continue

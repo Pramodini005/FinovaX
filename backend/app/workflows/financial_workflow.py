@@ -470,10 +470,70 @@ async def resume_workflow(
         return l_vals.get("__root__", l_vals)
 
 
+async def resume_workflow_with_state_fallback(
+    workflow_id: str,
+    user_id: str,
+    approval_decisions: Optional[List[dict]] = None,
+    stored_state_data: Optional[dict] = None,
+    checkpointer: Any = None,
+) -> dict:
+    """Resume from LangGraph checkpoint, or reconstruct from PostgreSQL state_data if disk reset."""
+    try:
+        return await resume_workflow(
+            workflow_id=workflow_id,
+            user_id=user_id,
+            approval_decisions=approval_decisions,
+            checkpointer=checkpointer,
+        )
+    except ValueError:
+        if not stored_state_data:
+            raise
+        owner = stored_state_data.get("user_id")
+        if owner and owner != user_id:
+            raise PermissionError(f"User {user_id} is not authorized to resume workflow {workflow_id}")
+
+        logger.warning(
+            f"Checkpoint missing for workflow {workflow_id} (ephemeral disk reset); "
+            "finalizing cleanly from persisted PostgreSQL state_data."
+        )
+        state = dict(stored_state_data)
+        pending = [dict(p) for p in state.get("pending_approvals", [])]
+        if approval_decisions:
+            dec_by_appr = {d.get("approval_id"): d for d in approval_decisions if d.get("approval_id")}
+            dec_by_find = {d.get("finding_id"): d for d in approval_decisions if d.get("finding_id")}
+            for p in pending:
+                d = dec_by_appr.get(p.get("approval_id")) or dec_by_find.get(p.get("finding_id"))
+                if d:
+                    p["status"] = d.get("status", "APPROVED")
+                    p["reviewer_notes"] = d.get("reviewer_notes")
+                    p["decided_at"] = d.get("decided_at")
+            if not pending:
+                pending = [
+                    {
+                        "approval_id": d.get("approval_id") or str(uuid.uuid4()),
+                        "finding_id": d.get("finding_id"),
+                        "status": d.get("status", "APPROVED"),
+                        "reviewer_notes": d.get("reviewer_notes"),
+                        "decided_at": d.get("decided_at"),
+                    }
+                    for d in approval_decisions
+                ]
+
+        state["pending_approvals"] = pending
+        if any(p.get("status") == "PENDING" for p in pending):
+            state["status"] = "awaiting_approval"
+            return state
+
+        report_out = report_generation_node(state)
+        state.update(report_out)
+        return state
+
+
 __all__ = [
     "build_financial_workflow",
     "start_workflow",
     "resume_workflow",
+    "resume_workflow_with_state_fallback",
     "human_approval_node",
     "report_generation_node",
     "retrieval_node",

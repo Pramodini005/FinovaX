@@ -37,8 +37,94 @@ class RiskAssessmentAgent:
         self.structured_llm = self.llm.with_structured_output(RiskAssessmentResponse)
 
     async def assess(self, entity_name: str, period_label: str, ratios: dict, evidence: list[dict]) -> List[AgentFinding]:
-        """Perform risk assessment based on calculated ratios and textual evidence."""
+        """Perform risk assessment based on deterministic thresholds and LLM analysis."""
+        import uuid
+
         logger.info(f"Risk Assessment Agent running for {entity_name} ({period_label})")
+
+        agent_findings: List[AgentFinding] = []
+        seen_claims: set[str] = set()
+
+        def _ratio_val(key: str) -> float | None:
+            entry = ratios.get(key)
+            if isinstance(entry, dict) and entry.get("value") is not None:
+                try:
+                    return float(entry["value"])
+                except (TypeError, ValueError):
+                    return None
+            return None
+
+        # 1. Deterministic ratio-based risk checks so critical financial risks are never missed
+        cr = _ratio_val("current_ratio")
+        if cr is not None and cr < 1.25:
+            sev = "critical" if cr < 1.0 else "high"
+            claim = f"Liquidity risk: Current ratio of {cr:.2f}x is below the 1.25x institutional buffer."
+            seen_claims.add("liquidity")
+            agent_findings.append({
+                "finding_id": str(uuid.uuid4()),
+                "agent_name": "risk_assessment",
+                "finding_type": "risk",
+                "severity": sev,
+                "claim_text": claim,
+                "details": {"category": "liquidity", "metric": "current_ratio", "value": cr, "threshold": 1.25, "recommendation": "Review short-term working capital facilities and receivables aging."},
+                "supporting_evidence": evidence,
+                "requires_human_review": True,
+                "review_reason": f"{sev.title()} liquidity risk identified.",
+                "confidence": 0.95,
+            })
+
+        de = _ratio_val("debt_to_equity")
+        if de is not None and de > 1.5:
+            sev = "critical" if de > 2.5 else "high"
+            claim = f"Leverage risk: Debt-to-Equity ratio of {de:.2f}x exceeds the 1.50x prudent threshold."
+            seen_claims.add("leverage")
+            agent_findings.append({
+                "finding_id": str(uuid.uuid4()),
+                "agent_name": "risk_assessment",
+                "finding_type": "risk",
+                "severity": sev,
+                "claim_text": claim,
+                "details": {"category": "leverage", "metric": "debt_to_equity", "value": de, "threshold": 1.5, "recommendation": "Assess debt refinancing schedule and interest rate sensitivity."},
+                "supporting_evidence": evidence,
+                "requires_human_review": True,
+                "review_reason": f"{sev.title()} leverage risk identified.",
+                "confidence": 0.95,
+            })
+
+        ic = _ratio_val("interest_coverage")
+        if ic is not None and ic < 2.5:
+            sev = "critical" if ic < 1.5 else "high"
+            claim = f"Debt service risk: Interest coverage of {ic:.2f}x falls below the 2.50x safety margin."
+            seen_claims.add("debt_service")
+            agent_findings.append({
+                "finding_id": str(uuid.uuid4()),
+                "agent_name": "risk_assessment",
+                "finding_type": "risk",
+                "severity": sev,
+                "claim_text": claim,
+                "details": {"category": "solvency", "metric": "interest_coverage", "value": ic, "threshold": 2.5, "recommendation": "Verify debt covenant headroom and operating cash flow coverage."},
+                "supporting_evidence": evidence,
+                "requires_human_review": True,
+                "review_reason": f"{sev.title()} debt service risk identified.",
+                "confidence": 0.95,
+            })
+
+        nm = _ratio_val("net_profit_margin") or _ratio_val("net_margin")
+        if nm is not None and nm < 0.0:
+            claim = f"Profitability risk: Negative net profit margin ({nm * 100:.2f}%) indicates operating losses in {period_label}."
+            seen_claims.add("profitability")
+            agent_findings.append({
+                "finding_id": str(uuid.uuid4()),
+                "agent_name": "risk_assessment",
+                "finding_type": "risk",
+                "severity": "critical",
+                "claim_text": claim,
+                "details": {"category": "profitability", "metric": "net_margin", "value": nm, "threshold": 0.0, "recommendation": "Inspect cost structure and revenue drivers for margin compression."},
+                "supporting_evidence": evidence,
+                "requires_human_review": True,
+                "review_reason": "Critical negative profitability identified.",
+                "confidence": 0.95,
+            })
 
         # Build ratio summary for context
         ratio_lines = []
@@ -72,13 +158,14 @@ Instructions:
 """
 
         try:
-            response = await safe_ainvoke_structured(self.structured_llm, prompt, timeout=15.0)
-            
-            # Map LLM outputs to AgentFinding dicts
-            import uuid
-            agent_findings: List[AgentFinding] = []
-            
+            response = await safe_ainvoke_structured(
+                self.structured_llm, prompt, timeout=18.0, schema=RiskAssessmentResponse
+            )
+
             for f in response.findings:
+                cat_key = (f.risk_category or "").lower()
+                if cat_key in seen_claims and f.requires_human_review:
+                    continue
                 agent_findings.append({
                     "finding_id": str(uuid.uuid4()),
                     "agent_name": "risk_assessment",
@@ -94,9 +181,9 @@ Instructions:
                     "review_reason": "High/Critical severity risk identified." if f.requires_human_review else None,
                     "confidence": f.confidence,
                 })
-            
+
             return agent_findings
 
         except Exception as e:
-            logger.error(f"Risk Assessment failed: {e}")
-            return []
+            logger.error(f"Risk Assessment LLM call failed: {e}")
+            return agent_findings

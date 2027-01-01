@@ -78,7 +78,9 @@ Instructions:
 4. If the evidence contradicts the claim or does not contain the information needed to support it, status is UNSUPPORTED.
 """
         try:
-            return await safe_ainvoke_structured(self.structured_llm, prompt, timeout=15.0)
+            return await safe_ainvoke_structured(
+                self.structured_llm, prompt, timeout=18.0, schema=GroundednessEvaluation
+            )
         except Exception as e:
             logger.error(f"Groundedness verification failed: {e}")
             return GroundednessEvaluation(

@@ -41,13 +41,17 @@ async def api_get_analytics(
     )
     total_findings = finding_result.scalar() or 0
 
-    # 4. Pending Approvals
+    # 4. Pending Approvals (aligned with GET /api/workflows/approvals)
     from app.models.approval import Approval
     pending_result = await db.execute(
-        select(func.count(Approval.id))
-        .join(Finding, Approval.finding_id == Finding.id)
+        select(func.count(Finding.id))
         .join(Workflow, Finding.workflow_id == Workflow.id)
-        .where(Workflow.user_id == user_id, Approval.status == "PENDING")
+        .outerjoin(Approval, Finding.id == Approval.finding_id)
+        .where(
+            Workflow.user_id == user_id,
+            (Finding.requires_human_review == True) | (Approval.status == "PENDING"),
+            (Approval.status == "PENDING") | (Approval.id == None),
+        )
     )
     pending_approvals = pending_result.scalar() or 0
 

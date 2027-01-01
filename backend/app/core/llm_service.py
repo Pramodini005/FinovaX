@@ -127,22 +127,51 @@ def clear_llm_cooldown(model_name: str | None = None) -> None:
         _model_cooldowns.clear()
 
 
-async def safe_ainvoke_structured(runnable: Any, prompt: Any, timeout: float = 20.0) -> Any:
-    """Invoke a structured/chat LLM runnable with shared timeout and fast-fail cooldown."""
+async def safe_ainvoke_structured(
+    runnable: Any,
+    prompt: Any,
+    timeout: float = 20.0,
+    schema: type | None = None,
+) -> Any:
+    """Invoke a structured/chat LLM runnable with shared timeout and multi-model fallback."""
     is_mock = "unittest.mock" in type(runnable).__module__
-    if not is_mock:
+    if is_mock:
+        return await asyncio.wait_for(runnable.ainvoke(prompt), timeout=timeout)
+
+    if schema is None or settings.llm_provider.lower() != "google":
         reason = is_llm_in_cooldown()
         if reason:
             raise RuntimeError(f"LLM skipped during circuit-breaker cooldown: {reason}")
-    try:
-        result = await asyncio.wait_for(runnable.ainvoke(prompt), timeout=timeout)
-        if not is_mock:
+        try:
+            result = await asyncio.wait_for(runnable.ainvoke(prompt), timeout=timeout)
             clear_llm_cooldown(getattr(runnable, "model", None))
-        return result
-    except Exception as exc:
-        if not is_mock:
+            return result
+        except Exception as exc:
             record_llm_failure(exc, getattr(runnable, "model", None))
-        raise
+            raise
+
+    candidates = get_google_model_candidates()
+    last_exc: Exception | None = None
+    for idx, model_name in enumerate(candidates):
+        try:
+            active_runnable = (
+                runnable
+                if idx == 0 and getattr(runnable, "model", None) == model_name
+                else get_llm(model_name=model_name).with_structured_output(schema)
+            )
+            result = await asyncio.wait_for(active_runnable.ainvoke(prompt), timeout=timeout)
+            clear_llm_cooldown(model_name)
+            return result
+        except Exception as exc:
+            last_exc = exc
+            record_llm_failure(exc, model_name)
+            logger.warning(
+                f"Structured LLM call failed on {model_name} ({type(exc).__name__}); trying fallback."
+            )
+
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("No LLM models available for structured invocation")
 
 
 def get_llm(model_name: str | None = None) -> "BaseChatModel":
