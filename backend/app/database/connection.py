@@ -9,22 +9,25 @@ from app.core.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Use SQLite as fallback so the app runs without PostgreSQL installed
-_db_url = settings.sqlite_url
-logger.info(f"Using database: {_db_url}")
+_db_url, connect_args = settings.effective_database_config()
+_safe_db_label = _db_url.split("@")[-1] if "@" in _db_url else _db_url
+logger.info(f"Using database: {_safe_db_label}")
 
-connect_args = {}
-if "sqlite" in _db_url:
-    connect_args = {
-        "check_same_thread": False,
-        "timeout": 60,
-    }
+_engine_kwargs: dict = {
+    "echo": False,
+    "connect_args": connect_args,
+}
+if "sqlite" not in _db_url:
+    _engine_kwargs.update(
+        {
+            "pool_pre_ping": True,
+            "pool_recycle": 300,
+            "pool_size": 5,
+            "max_overflow": 5,
+        }
+    )
 
-engine = create_async_engine(
-    _db_url,
-    echo=False,
-    connect_args=connect_args,
-)
+engine = create_async_engine(_db_url, **_engine_kwargs)
 
 if "sqlite" in _db_url:
     from sqlalchemy import event

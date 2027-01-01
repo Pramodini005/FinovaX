@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import apiClient from '@/api/client'
+import { warmBackend } from '@/api/client'
 import { ProtectedRoute } from '@/components/ProtectedRoute'
 import { AppShell } from '@/components/layout/AppShell'
 import { HomePage } from '@/pages/HomePage'
@@ -27,12 +27,20 @@ const queryClient = new QueryClient({
 
 export function App() {
   useEffect(() => {
-    // Pre-warm the backend on app open and keep it warm while an active tab is open
-    // so Render free-tier sleep doesn't add 15-30s cold-start delays on sign-in.
-    const ping = () => apiClient.get('/api/health').catch(() => {})
-    ping()
-    const timer = window.setInterval(ping, 10 * 60 * 1000)
-    return () => window.clearInterval(timer)
+    // Pre-warm the backend on app open, when returning to the tab, and every 4 min
+    // so Render free-tier instances stay responsive during sign-in and active sessions.
+    void warmBackend(true)
+    const timer = window.setInterval(() => void warmBackend(true), 4 * 60 * 1000)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void warmBackend(false)
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [])
 
   return (

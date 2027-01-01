@@ -4,11 +4,29 @@ import { useAuthStore } from '@/store/authStore'
 const CONFIGURED_API_URL = (import.meta.env.VITE_API_URL ?? '').replace(/\/+$/, '')
 const IS_VERCEL_HOST =
   typeof window !== 'undefined' && window.location.hostname.endsWith('.vercel.app')
+const DIRECT_RENDER_URL = CONFIGURED_API_URL || 'https://finovax-tn4h.onrender.com'
 
 // On Vercel, prefer same-origin `/api/*` rewrite (configured in vercel.json) so
 // friend/campus networks or ad-blockers that block `*.onrender.com` never trigger
 // cross-origin "Network Error", while still allowing direct fallback if needed.
 const API_BASE = IS_VERCEL_HOST ? '' : CONFIGURED_API_URL
+
+let lastWarmPingAt = 0
+
+export function warmBackend(force = false): Promise<void> {
+  const now = Date.now()
+  if (!force && now - lastWarmPingAt < 90_000) {
+    return Promise.resolve()
+  }
+  lastWarmPingAt = now
+  const target = IS_VERCEL_HOST
+    ? `${DIRECT_RENDER_URL}/api/health`
+    : `${API_BASE}/api/health`
+  return axios
+    .get(target, { timeout: 65_000 })
+    .then(() => undefined)
+    .catch(() => undefined)
+}
 
 type RetryableConfig = InternalAxiosRequestConfig & {
   _retried?: boolean
@@ -48,9 +66,9 @@ apiClient.interceptors.response.use(
         if (
           IS_VERCEL_HOST &&
           (config.baseURL ?? '') === '' &&
-          (status === 413 || status === 504)
+          (!error.response || status === 413 || status === 502 || status === 503 || status === 504)
         ) {
-          config.baseURL = CONFIGURED_API_URL || 'https://finovax-tn4h.onrender.com'
+          config.baseURL = DIRECT_RENDER_URL
           return apiClient.request(config)
         }
 

@@ -32,8 +32,25 @@ export function AuthPage() {
   const [mode, setMode] = useState<AuthMode>(initialMode)
   const [soundOn, setSoundOn] = useState<boolean>(() => isSoundEnabled())
 
-  // Form states
-  const [loginEmail, setLoginEmail] = useState('')
+  // Form states (remember last used email cleanly via localStorage)
+  const [rememberedEmails, setRememberedEmails] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem('finovax_remembered_emails')
+      const parsed = raw ? (JSON.parse(raw) as unknown) : []
+      return Array.isArray(parsed)
+        ? parsed.filter((v): v is string => typeof v === 'string' && v.includes('@'))
+        : []
+    } catch {
+      return []
+    }
+  })
+  const [loginEmail, setLoginEmail] = useState(() => {
+    try {
+      return localStorage.getItem('finovax_last_email') || ''
+    } catch {
+      return ''
+    }
+  })
   const [loginPassword, setLoginPassword] = useState('')
   const [showLoginPw, setShowLoginPw] = useState(false)
 
@@ -220,6 +237,19 @@ export function AuthPage() {
     else if (next === 'forgot') navigate('/forgot-password', { replace: true })
   }
 
+  function rememberEmail(email: string) {
+    const clean = email.trim().toLowerCase()
+    if (!clean) return
+    try {
+      localStorage.setItem('finovax_last_email', clean)
+      const next = [clean, ...rememberedEmails.filter((item) => item.toLowerCase() !== clean)].slice(0, 5)
+      localStorage.setItem('finovax_remembered_emails', JSON.stringify(next))
+      setRememberedEmails(next)
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
   async function handleLogin(e: FormEvent) {
     e.preventDefault()
     if (!loginEmail.trim() || !loginPassword) {
@@ -230,6 +260,7 @@ export function AuthPage() {
     setErrorMsg(null)
     try {
       const res = await login({ email: loginEmail.trim(), password: loginPassword })
+      rememberEmail(loginEmail)
       FinovaXAudio.playSuccess()
       setAuth(res.access_token, res.user)
       const dest = (location.state as { from?: string } | null)?.from || '/overview'
@@ -258,6 +289,7 @@ export function AuthPage() {
         password: regPassword,
         full_name: regName.trim() || undefined,
       })
+      rememberEmail(cleanEmail)
       FinovaXAudio.playSuccess()
       setAuth(res.access_token, res.user)
       navigate('/overview', { replace: true })
@@ -529,6 +561,7 @@ export function AuthPage() {
                   id="login-email"
                   name="email"
                   type="email"
+                  list="finovax-remembered-emails"
                   required
                   autoComplete="email"
                   value={loginEmail}
@@ -536,6 +569,13 @@ export function AuthPage() {
                   placeholder="auditor@company.com"
                   className="w-full px-gutter-md py-2.5 rounded border border-outline-variant bg-surface-container-lowest font-body text-body-md text-on-surface focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20"
                 />
+                {rememberedEmails.length > 0 && (
+                  <datalist id="finovax-remembered-emails">
+                    {rememberedEmails.map((savedEmail) => (
+                      <option key={savedEmail} value={savedEmail} />
+                    ))}
+                  </datalist>
+                )}
               </div>
 
               <div>
