@@ -104,6 +104,7 @@ export function WorkflowPage() {
   const [selectedDocIds, setSelectedDocIds] = useState<string[]>([])
   const [entityName, setEntityName] = useState('')
   const [periodInput, setPeriodInput] = useState('')
+  const [periodDirty, setPeriodDirty] = useState(false)
   const [queryText, setQueryText] = useState(
     'Perform a comprehensive financial health, risk, and compliance audit across the selected filings.'
   )
@@ -141,10 +142,17 @@ export function WorkflowPage() {
     if (detailData) setActiveWorkflow(detailData)
   }, [detailData, setActiveWorkflow])
 
-  // Auto-select first doc in launcher if none chosen
+  // Auto-select indexed filings in launcher (preferring financial statements if available)
   useEffect(() => {
     if (showLauncher && selectedDocIds.length === 0 && completedDocs.length > 0) {
-      setSelectedDocIds([completedDocs[0].id])
+      const statementDocs = completedDocs.filter(
+        (d) =>
+          d.document_type === 'xlsx' ||
+          d.document_type === 'csv' ||
+          !d.original_filename.toLowerCase().includes('policy')
+      )
+      const initial = (statementDocs.length > 0 ? statementDocs : completedDocs).slice(0, 3).map((d) => d.id)
+      setSelectedDocIds(initial)
     }
   }, [showLauncher, completedDocs, selectedDocIds.length])
 
@@ -165,15 +173,15 @@ export function WorkflowPage() {
 
   useEffect(() => {
     if (previewData) {
-      if (previewData.entity_name && previewData.entity_name !== 'Unknown') {
+      if (previewData.entity_name && previewData.entity_name !== 'Unknown Entity' && previewData.entity_name !== 'Unknown') {
         setEntityName(previewData.entity_name)
       }
       const keys = Object.keys(previewData.periods || {})
-      if (!periodInput && keys.length > 0) {
+      if (!periodDirty && keys.length > 0) {
         setPeriodInput(keys.join(', '))
       }
     }
-  }, [previewData])
+  }, [previewData, periodDirty])
 
   const startMutation = useMutation({
     mutationFn: startWorkflow,
@@ -237,6 +245,7 @@ export function WorkflowPage() {
 
   function toggleDoc(id: string) {
     FinovaXAudio.playClick()
+    setPeriodDirty(false)
     setSelectedDocIds((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]))
   }
 
@@ -470,7 +479,10 @@ export function WorkflowPage() {
                         type="text"
                         required
                         value={periodInput}
-                        onChange={(e) => setPeriodInput(e.target.value)}
+                        onChange={(e) => {
+                          setPeriodDirty(true)
+                          setPeriodInput(e.target.value)
+                        }}
                         placeholder="e.g. FY2024, FY2025"
                         className="w-full rounded border border-outline-variant bg-surface-container-lowest px-gutter-md py-2 font-mono text-mono-md text-on-surface focus:border-primary focus:ring-primary"
                       />

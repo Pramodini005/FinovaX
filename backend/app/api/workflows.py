@@ -397,18 +397,49 @@ async def api_start_workflow(
 
     normalized_doc_entities = {normalize_entity_name(e) for e in all_doc_entities if normalize_entity_name(e)}
 
-    # 2. FIX FINANCIAL DATA QUERY:
-    # Query FinancialDataRecord in one batched query across all requested periods
-    records_result = await db.execute(
-        select(FinancialDataRecord).where(
-            FinancialDataRecord.document_id.in_(request.document_ids),
-            FinancialDataRecord.period_label.in_(request.period_labels),
-        )
+    # 2. Load FinancialDataRecord for selected docs & requested periods (case-insensitive + FY normalization)
+    def _norm_period(p: str) -> str:
+        s = (p or "").strip().lower()
+        return s[2:] if s.startswith("fy") and s[2:].isdigit() else s
+
+    req_period_norms = {_norm_period(p) for p in request.period_labels if p and p.strip()}
+    all_doc_recs_res = await db.execute(
+        select(FinancialDataRecord).where(FinancialDataRecord.document_id.in_(request.document_ids))
     )
-    all_records = records_result.scalars().all()
+    all_doc_records = all_doc_recs_res.scalars().all()
+
+    matched_records = [
+        r for r in all_doc_records
+        if not req_period_norms or _norm_period(r.period_label) in req_period_norms
+    ]
+    # Fallback 1: if user entered a different period string than detected (e.g. "Unknown Period"), use the doc's actual extracted records
+    if not matched_records and all_doc_records:
+        matched_records = all_doc_records
+
+    # Fallback 2: if selected doc is a narrative/policy file with 0 numeric records, pull same-entity financial records for this user
+    if not matched_records and normalized_doc_entities:
+        user_docs_res = await db.execute(
+            select(Document).where(Document.owner_id == user_id, Document.id.notin_(request.document_ids))
+        )
+        same_entity_doc_ids = [
+            d.id for d in user_docs_res.scalars().all()
+            if d.entity_name and normalize_entity_name(d.entity_name) in normalized_doc_entities
+        ]
+        if same_entity_doc_ids:
+            ent_recs_res = await db.execute(
+                select(FinancialDataRecord).where(FinancialDataRecord.document_id.in_(same_entity_doc_ids))
+            )
+            ent_records = ent_recs_res.scalars().all()
+            matched_records = [
+                r for r in ent_records
+                if not req_period_norms or _norm_period(r.period_label) in req_period_norms
+            ] or ent_records
+
+    target_period = request.period_labels[0] if request.period_labels else "FY2024"
     financial_data: Dict[str, List[dict]] = {period: [] for period in request.period_labels}
-    for r in all_records:
-        financial_data.setdefault(r.period_label, []).append(
+    for r in matched_records:
+        bucket = r.period_label if r.period_label in financial_data else target_period
+        financial_data.setdefault(bucket, []).append(
             {
                 "document_id": str(r.document_id),
                 "entity_name": r.entity_name,
@@ -424,13 +455,18 @@ async def api_start_workflow(
             }
         )
 
-    # 3. ADD EMPTY-DATA VALIDATION:
+    # 3. Allow text/narrative-only documents if they have completed chunks; block only truly empty/unprocessed selections
     total_records = sum(len(records) for records in financial_data.values())
     if total_records == 0:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No structured financial data was found for the selected documents and period. Verify that the financial statement document has completed processing."
+        from app.models.document import DocumentChunk
+        chunk_cnt_res = await db.execute(
+            select(func.count(DocumentChunk.id)).where(DocumentChunk.document_id.in_(request.document_ids))
         )
+        if (chunk_cnt_res.scalar() or 0) == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No extracted financial metrics or document chunks were found for the selected documents. Verify that document processing completed successfully."
+            )
 
     try:
         from app.workflows.financial_workflow import start_workflow
